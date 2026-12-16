@@ -1,0 +1,48 @@
+<!doctype html>
+<!--
+  ENDFIELD INDUSTRIES // AIC PLANT & ASSET COMMAND SYSTEM
+  預設採用終末地標準工業視覺（#FFFA00 信號黃 / 等高線地形底圖 / 機械快門動效 / Saira 寬體遙測字型）
+-->
+<html lang="zh-Hant" data-ef-variant="standard" data-ef-ground="contours" data-ef-density="standard" data-ef-motion="full">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>機械部管理系統 // AIC ASSET TERMINAL</title>
+    <script>
+      try {
+        const theme = localStorage.getItem('theme');
+        if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+        else document.documentElement.dataset.theme = 'dark';
+        const savedAccent = localStorage.getItem('ef-accent');
+        if (savedAccent) document.documentElement.setAttribute('data-ef-accent', savedAccent);
+      } catch (error) {}
+    </script>
+    <script src="assets/variant.js"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&display=swap" />
+    <link rel="stylesheet" href="assets/fonts/fonts.css" />
+    <link rel="stylesheet" href="assets/endfield.css" />
+    <link rel="stylesheet" href="css/app.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <meta name="theme-color" content="#f4f4f2" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#141517" media="(prefers-color-scheme: dark)" />
+  </head>
+  <body class="ef ef-contours ef-has-tabbar">
+    <div class="ef-tri ef-in-sweep" aria-hidden="true"><i></i><i></i><i></i></div>
+    <div class="shell">
+      <nav class="side" id="side" aria-label="分區"></nav>
+      <div class="workspace">
+        <header class="topbar" id="cmd"></header>
+        <main id="app"></main>
+      </div>
+    </div>
+    <nav class="ef-tabbar" id="tab" aria-label="主要"></nav>
+    <dialog id="sheet" class="ef-drawer"></dialog>
+    <dialog id="ask" class="ef-dialog"></dialog>
+    <dialog id="preview" class="ef-dialog"></dialog>
+    <dialog id="spot" class="ef-dialog"></dialog>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" defer></script>
+    <script type="module" src="js/app.js"></script>
+  </body>
+</html>

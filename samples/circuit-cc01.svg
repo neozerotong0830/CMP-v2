@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 640" font-family="'Saira Variable', 'Noto Sans TC', sans-serif">
+  <rect width="960" height="640" fill="#141517"/>
+  <rect x="24" y="24" width="912" height="592" fill="none" stroke="#484b52" stroke-width="1.5"/>
+  <rect x="24" y="24" width="230" height="36" fill="#fffa00"/>
+  <text x="38" y="48" fill="#141517" font-size="15" font-weight="800" letter-spacing="2">// CIRCUIT · 24V DC</text>
+  <text x="272" y="48" fill="#ededed" font-size="18" font-weight="800">CKS2500 24V 起動迴路與 LMI 力矩安全切斷電路圖</text>
+
+  <!-- 24V Bus Bar -->
+  <line x1="80" y1="120" x2="880" y2="120" stroke="#fffa00" stroke-width="4"/>
+  <text x="80" y="106" fill="#fffa00" font-size="13" font-weight="800">+24V DC MAIN BUS (2 × 12V 150Ah 串聯)</text>
+  <line x1="80" y1="540" x2="880" y2="540" stroke="#7a7e87" stroke-width="3"/>
+  <text x="80" y="566" fill="#9a9da6" font-size="12">GND CHASSIS COMMON (機身接地)</text>
+
+  <!-- Branch 1: Starter Relay -->
+  <line x1="180" y1="120" x2="180" y2="200" stroke="#fffa00" stroke-width="2.5"/>
+  <rect x="115" y="200" width="130" height="74" fill="#1c1f24" stroke="#ededed" stroke-width="1.5"/>
+  <text x="180" y="232" fill="#ededed" font-size="13" font-weight="700" text-anchor="middle">空檔安全開關</text>
+  <text x="180" y="254" fill="#9a9da6" font-size="11" text-anchor="middle">SW-NEUTRAL</text>
+  <line x1="180" y1="274" x2="180" y2="350" stroke="#fffa00" stroke-width="2.5"/>
+  <circle cx="180" cy="395" r="45" fill="#1c1f24" stroke="#fffa00" stroke-width="2.5"/>
+  <text x="180" y="392" fill="#fffa00" font-size="14" font-weight="800" text-anchor="middle">M-START</text>
+  <text x="180" y="412" fill="#ededed" font-size="11" text-anchor="middle">5.5kW 起動馬達</text>
+  <line x1="180" y1="440" x2="180" y2="540" stroke="#7a7e87" stroke-width="2.5"/>
+
+  <!-- Branch 2: LMI Controller -->
+  <line x1="480" y1="120" x2="480" y2="190" stroke="#fffa00" stroke-width="2.5"/>
+  <rect x="370" y="190" width="220" height="150" fill="#1c1f24" stroke="#00ffa2" stroke-width="2"/>
+  <text x="480" y="222" fill="#00ffa2" font-size="14" font-weight="800" text-anchor="middle">LMI 力矩限制電腦</text>
+  <text x="480" y="250" fill="#ededed" font-size="12" text-anchor="middle">吊重張力計 Load Cell (4–20mA)</text>
+  <text x="480" y="276" fill="#ededed" font-size="12" text-anchor="middle">主臂角度感測器 Angle Sensor</text>
+  <text x="480" y="302" fill="#fffa00" font-size="12" font-weight="700" text-anchor="middle">過捲切斷開關 A2B Limit</text>
+  <line x1="480" y1="340" x2="480" y2="540" stroke="#7a7e87" stroke-width="2.5"/>
+
+  <!-- Branch 3: Solenoid Cutout -->
+  <line x1="760" y1="120" x2="760" y2="230" stroke="#fffa00" stroke-width="2.5"/>
+  <line x1="590" y1="265" x2="690" y2="265" stroke="#00ffa2" stroke-width="2.5" stroke-dasharray="6 4"/>
+  <rect x="690" y="230" width="140" height="90" fill="#1c1f24" stroke="#fffa00" stroke-width="2"/>
+  <text x="760" y="264" fill="#fffa00" font-size="13" font-weight="800" text-anchor="middle">SOL-CUTOUT</text>
+  <text x="760" y="288" fill="#ededed" font-size="12" text-anchor="middle">超載電磁卸荷閥</text>
+  <text x="760" y="308" fill="#9a9da6" font-size="11" text-anchor="middle">線圈阻抗 28 Ω</text>
+  <line x1="760" y1="320" x2="760" y2="540" stroke="#7a7e87" stroke-width="2.5"/>
+</svg>

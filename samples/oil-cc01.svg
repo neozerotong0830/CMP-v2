@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 640" font-family="'Saira Variable', 'Noto Sans TC', sans-serif">
+  <rect width="960" height="640" fill="#141517"/>
+  <defs>
+    <pattern id="hgrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#23262b" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect width="960" height="640" fill="url(#hgrid)"/>
+  <rect x="24" y="24" width="912" height="592" fill="none" stroke="#484b52" stroke-width="1.5"/>
+  <rect x="24" y="24" width="230" height="36" fill="#fffa00"/>
+  <text x="38" y="48" fill="#141517" font-size="15" font-weight="800" letter-spacing="2">// HYDRAULIC · CC01</text>
+  <text x="272" y="48" fill="#ededed" font-size="18" font-weight="800">CKS2500 主卷揚與制動釋放油路圖 (32 MPa / PILOT 4.5 MPa)</text>
+
+  <!-- Hydraulic Tank & Pumps -->
+  <rect x="64" y="440" width="180" height="120" fill="#1d2026" stroke="#ededed" stroke-width="2"/>
+  <text x="154" y="490" fill="#ededed" font-size="15" font-weight="700" text-anchor="middle">液壓油箱 TANK</text>
+  <text x="154" y="516" fill="#9a9da6" font-size="12" text-anchor="middle">ISO VG46 (HY-46) · 420 L</text>
+
+  <circle cx="154" cy="310" r="44" fill="#1d2026" stroke="#fffa00" stroke-width="3"/>
+  <text x="154" y="306" fill="#fffa00" font-size="14" font-weight="800" text-anchor="middle">P1 / P2</text>
+  <text x="154" y="326" fill="#ededed" font-size="11" text-anchor="middle">雙聯變量主泵</text>
+  <line x1="154" y1="440" x2="154" y2="354" stroke="#7de6ff" stroke-width="3"/>
+
+  <!-- Control Valve Block -->
+  <rect x="340" y="230" width="220" height="160" fill="#1d2026" stroke="#ededed" stroke-width="2"/>
+  <rect x="340" y="230" width="220" height="28" fill="#2e323b"/>
+  <text x="450" y="249" fill="#fffa00" font-size="12" font-weight="800" text-anchor="middle">MAIN CONTROL VALVE · 主控閥組</text>
+  <text x="450" y="295" fill="#ededed" font-size="13" text-anchor="middle">平衡閥 Counterbalance</text>
+  <text x="450" y="325" fill="#ededed" font-size="13" text-anchor="middle">溢流設定：31.4 MPa</text>
+  <text x="450" y="355" fill="#00ffa2" font-size="12" text-anchor="middle">先導減壓油路：4.5 MPa</text>
+
+  <!-- Winch Motor & Brake -->
+  <rect x="680" y="140" width="210" height="170" fill="#1d2026" stroke="#fffa00" stroke-width="2"/>
+  <text x="785" y="175" fill="#fffa00" font-size="15" font-weight="800" text-anchor="middle">主卷揚馬達 WINCH M1</text>
+  <text x="785" y="205" fill="#ededed" font-size="13" text-anchor="middle">多片濕式負載制動器</text>
+  <rect x="704" y="226" width="162" height="58" fill="#2a2414" stroke="#fffa00" stroke-dasharray="5 3"/>
+  <text x="785" y="250" fill="#fffa00" font-size="12" font-weight="700" text-anchor="middle">檢修點：來令片 BR-440</text>
+  <text x="785" y="270" fill="#ededed" font-size="11" text-anchor="middle">釋放壓力 ≥ 2.8 MPa</text>
+
+  <!-- Pressure & Return Lines -->
+  <path d="M 198 310 L 340 310" stroke="#fffa00" stroke-width="4" fill="none"/>
+  <path d="M 560 275 L 680 200" stroke="#fffa00" stroke-width="4" fill="none"/>
+  <path d="M 560 345 L 680 265" stroke="#00ffa2" stroke-width="3" stroke-dasharray="8 5" fill="none"/>
+  <path d="M 785 310 L 785 500 L 244 500" stroke="#7de6ff" stroke-width="3" fill="none"/>
+
+  <!-- Legend -->
+  <rect x="340" y="440" width="550" height="120" fill="#1a1c20" stroke="#353840"/>
+  <text x="362" y="470" fill="#fffa00" font-size="13" font-weight="800">■ 高壓主油路 (31.4 MPa)</text>
+  <text x="580" y="470" fill="#00ffa2" font-size="13" font-weight="800">■ 制動先導油路 (4.5 MPa)</text>
+  <text x="362" y="505" fill="#7de6ff" font-size="13" font-weight="800">■ 回油及濾芯迴路 (OF-75 · 10μm)</text>
+  <text x="362" y="538" fill="#9a9da6" font-size="12">維修提示：拆檢制動器前必須將吊鈎落地並釋放蓄能器殘壓至 0 MPa。</text>
+</svg>

@@ -1,0 +1,195 @@
+import assert from 'node:assert/strict';
+import { existsSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { MACHINE_TYPES, SITE_PRESETS } from './catalog.js';
+import {
+  applyHourLink,
+  canMount,
+  engineIsRepairing,
+  engineServiceInfo,
+  meterPunch,
+} from './engines.js';
+import { buildCsv } from './export.js';
+import { addDays, certTiming, esc, repairTotals, splitShift } from './format.js';
+import { groupMachinesBySite } from './map.js';
+import { init as initStore } from './store.js';
+
+const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
+
+test('splitShift accurately separates 08:00–18:00 regular shift and overtime including overnight spans', () => {
+  const regularOnly = splitShift('08:00', '18:00');
+  assert.deepEqual(regularOnly, { regularMin: 600, otMin: 0, totalMin: 600, overnight: false });
+
+  const mixed = splitShift('07:30', '19:30');
+  assert.deepEqual(mixed, { regularMin: 600, otMin: 120, totalMin: 720, overnight: false });
+
+  const overnight = splitShift('22:00', '09:00');
+  assert.equal(overnight.overnight, true);
+  assert.equal(overnight.totalMin, 660);
+  assert.equal(overnight.regularMin, 60); // 08:00 to 09:00 next morning
+  assert.equal(overnight.otMin, 600);
+});
+
+test('repairTotals sums multi-session regular and overtime minutes', () => {
+  const totals = repairTotals({
+    sessions: [
+      { start: '08:00', end: '18:00' }, // 600 reg
+      { start: '16:00', end: '20:00' }, // 120 reg + 120 ot
+    ],
+  });
+  assert.deepEqual(totals, { regular: 720, ot: 120, total: 840 });
+});
+
+test('meterPunch handles normal increments and detects meter replacement rollover', () => {
+  const normal = meterPunch(8396, 8396, 8426);
+  assert.deepEqual(normal, { replaced: false, run: 30, cumulative: 8426, reading: 8426 });
+
+  const replaced = meterPunch(9950, 12000, 45);
+  assert.deepEqual(replaced, { replaced: true, run: 45, cumulative: 12045, reading: 45 });
+
+  assert.equal(meterPunch(100, 100, -5), null);
+});
+
+test('applyHourLink synchronizes mounted engine hours when host machine advances', () => {
+  assert.deepEqual(applyHourLink(9800, 12040, 12065), { delta: 25, engineHours: 9825 });
+  assert.deepEqual(applyHourLink(9800, 12040, 12000), { delta: 0, engineHours: 9800 });
+});
+
+test('canMount enforces mountable machine types, single-engine host slot, and repair lockouts', () => {
+  const ccType = MACHINE_TYPES.find((t) => t.code === 'CC');
+  const rcdType = MACHINE_TYPES.find((t) => t.code === 'RCD');
+  const engine = { id: 'e-en01', mountedMachineId: '' };
+  const host = { id: 'm-cc01', code: 'CC01', type: 'CC' };
+
+  assert.equal(canMount({ engine, machine: host, type: ccType, engines: [engine], repairing: false }).ok, true);
+  assert.equal(canMount({ engine, machine: host, type: ccType, engines: [engine], repairing: true }).ok, false);
+  assert.equal(canMount({ engine, machine: { id: 'm-rcd01', type: 'RCD' }, type: rcdType, engines: [engine], repairing: false }).ok, false);
+  assert.equal(
+    canMount({
+      engine,
+      machine: host,
+      type: ccType,
+      engines: [engine, { id: 'e-en02', mountedMachineId: 'm-cc01' }],
+      repairing: false,
+    }).ok,
+    false,
+  );
+  assert.equal(
+    engineIsRepairing({ id: 'e-en03' }, [{ status: 'open', assetKind: 'engine', engineId: 'e-en03' }]),
+    true,
+  );
+});
+
+test('engineServiceInfo computes preventive maintenance interval progress and overdue status', () => {
+  const okInfo = engineServiceInfo({ hours: 4200, lastServiceHours: 4000, oilHours: 500 });
+  assert.equal(okInfo.nextAt, 4500);
+  assert.equal(okInfo.remaining, 300);
+  assert.equal(okInfo.overdue, false);
+
+  const overdueInfo = engineServiceInfo({ hours: 1810, lastServiceHours: 1500, oilHours: 250 });
+  assert.equal(overdueInfo.overdue, true);
+  assert.equal(overdueInfo.remaining, -60);
+});
+
+test('certTiming classifies ok, due, expired, and dateless certificates', () => {
+  const ref = '2026-12-10';
+  assert.deepEqual(certTiming({ expiresOn: addDays(ref, -4), leadDays: 30 }, ref), { state: 'expired', days: -4 });
+  assert.deepEqual(certTiming({ expiresOn: addDays(ref, 11), leadDays: 30 }, ref), { state: 'due', days: 11 });
+  assert.deepEqual(certTiming({ expiresOn: addDays(ref, 90), leadDays: 30 }, ref), { state: 'ok', days: 90 });
+  assert.deepEqual(certTiming({ expiresOn: '', leadDays: 30 }, ref), { state: 'none', days: null });
+});
+
+test('buildCsv prepends UTF-8 BOM and escapes commas and quotes for Excel compatibility', () => {
+  const csv = buildCsv(['編號', '備註'], [['CC01', '啟德, "A區"']]);
+  assert.equal(csv.startsWith('\uFEFF'), true);
+  assert.equal(csv.includes('"啟德, ""A區"""'), true);
+  assert.equal(esc('<script>'), '&lt;script&gt;');
+  assert.equal(SITE_PRESETS.length >= 18, true);
+  assert.equal(MACHINE_TYPES.length >= 10, true);
+});
+
+test('fleet seed generates 100+ machines across 10 types and groups cleanly by HK construction sites', async () => {
+  globalThis.localStorage = {
+    _m: new Map(),
+    getItem(k) { return this._m.get(k) ?? null; },
+    setItem(k, v) { this._m.set(k, String(v)); },
+    removeItem(k) { this._m.delete(k); },
+  };
+  const state = initStore();
+  assert.equal(state.machines.length >= 120, true, `Expected >= 120 machines, got ${state.machines.length}`);
+  assert.equal(state.machineTypes.length, 10);
+  const sites = groupMachinesBySite(state, state.machines);
+  assert.equal(sites.length >= 15, true, `Expected >= 15 active HK sites, got ${sites.length}`);
+  const summed = sites.reduce((acc, s) => acc + s.count, 0);
+  assert.equal(summed, state.machines.length);
+
+  const { renderRoute, renderSiteMapCard } = await import('./pages.js');
+  const mapHtml = renderRoute({ path: '/map', parts: ['map'], query: {} }, { state, user: state.people[0] });
+  assert.equal(mapHtml.includes('全港戰術地盤分佈圖'), true);
+  assert.equal(mapHtml.includes('各區地盤部署矩陣'), true);
+
+  const siteCardHtml = renderSiteMapCard(sites[0], state);
+  assert.equal(siteCardHtml.includes('放大並展開此地盤單機'), true);
+  assert.equal(siteCardHtml.includes(`${sites[0].count} 台`), true);
+
+  const fleetHtml = renderRoute({ path: '/fleet', parts: ['fleet'], query: {} }, { state, user: state.people[0] });
+  assert.equal(fleetHtml.includes('十大機種規模分佈'), true);
+  assert.equal(fleetHtml.includes('高時數重點監控機組 Top 14'), true);
+
+  const ccSpecsHtml = renderRoute({ path: '/machines/CC01', parts: ['machines', 'CC01'], query: {} }, { state, user: state.people[0], dossierTab: 'specs' });
+  assert.equal(ccSpecsHtml.includes('dossier-banner'), true);
+  assert.equal(ccSpecsHtml.includes('ef-bars-slim'), true);
+  assert.equal(ccSpecsHtml.includes('01 規格與機鐘'), true);
+
+  const ccPapersHtml = renderRoute({ path: '/machines/CC01', parts: ['machines', 'CC01'], query: {} }, { state, user: state.people[0], dossierTab: 'papers' });
+  assert.equal(ccPapersHtml.includes('CKS2500 油路圖'), true);
+
+  const ccLibHtml = renderRoute({ path: '/machines/CC01', parts: ['machines', 'CC01'], query: {} }, { state, user: state.people[0], dossierTab: 'library' });
+  assert.equal(ccLibHtml.includes('ef-group-head'), false);
+  assert.equal(ccLibHtml.includes('現場圖片庫'), true);
+
+  const engOverview = renderRoute({ path: '/engines/EN01', parts: ['engines', 'EN01'], query: {} }, { state, user: state.people[0], dossierTab: '' });
+  assert.equal(engOverview.includes('dossier-banner'), true);
+  assert.equal(engOverview.includes('01 規格與掛載'), true);
+
+  const trailEng = state.engines.find((e) => (state.engineTrail || []).some((t) => t.engineId === e.id)) || state.engines[0];
+  const engTrail = renderRoute({ path: `/engines/${trailEng.code}`, parts: ['engines', trailEng.code], query: {} }, { state, user: state.people[0], dossierTab: 'trail' });
+  assert.equal(engTrail.includes('ef-table'), true);
+  assert.equal(engTrail.includes('掛載與機鐘同步履歷'), true);
+
+  const allMachinesP1 = renderRoute({ path: '/machines', parts: ['machines'], query: { view: 'all' } }, { state, user: state.people[0], routeQuery: { view: 'all' }, q: '' });
+  assert.equal(allMachinesP1.includes('pager-bar'), true);
+  assert.equal((allMachinesP1.match(/data-search-row/g) || []).length, 24);
+
+  const allMachinesSearch = renderRoute({ path: '/machines', parts: ['machines'], query: { view: 'all' } }, { state, user: state.people[0], routeQuery: { view: 'all' }, q: 'GEN12' });
+  assert.equal(allMachinesSearch.includes('GEN12'), true);
+
+  const hoursHtml = renderRoute({ path: '/hours', parts: ['hours'], query: {} }, { state, user: state.people[0], meterDraft: { date: '2026-12-16', rows: [{ machineId: state.machines[0].id, reading: '' }] } });
+  assert.equal(hoursHtml.includes('data-batch-site'), true);
+  assert.equal(hoursHtml.includes('id="add-meter-select"'), true);
+  assert.equal(hoursHtml.includes('type="hidden" data-meter-machine'), true);
+});
+
+test('all required static assets, variable fonts, and SVG technical schematics exist and are non-empty', () => {
+  const requiredFiles = [
+    'index.html',
+    'assets/endfield.css',
+    'assets/fonts/fonts.css',
+    'assets/fonts/saira-latin-standard-normal.woff2',
+    'assets/contours/contour-a.svg',
+    'assets/contours/contour-b.svg',
+    'css/app.css',
+    'samples/manual-cc01.svg',
+    'samples/oil-cc01.svg',
+    'samples/circuit-cc01.svg',
+    'samples/catalog-rcd01.svg',
+  ];
+  for (const rel of requiredFiles) {
+    const full = resolve(ROOT, rel);
+    assert.equal(existsSync(full), true, `Missing required file: ${rel}`);
+    assert.equal(statSync(full).size > 100, true, `File unexpectedly empty or truncated: ${rel}`);
+  }
+});

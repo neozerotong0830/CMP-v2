@@ -1,0 +1,2280 @@
+import { drawDial } from '../assets/dial.js';
+import { closeDialog, toast, wireReadouts } from '../assets/fx.js';
+import {
+  CERT_FORMS,
+  COMPANIES,
+  DISCIPLINES,
+  DOC_KINDS,
+  REPAIR_TYPES,
+  ROLES,
+  STATUSES,
+} from './catalog.js';
+import { applyHourLink, canMount, engineIsRepairing, meterPunch, trailStamp } from './engines.js';
+import {
+  downloadJsonBackup,
+  exportCertsCsv,
+  exportHoursCsv,
+  exportMachinesCsv,
+  exportRepairsCsv,
+  parseAndRestoreBackup,
+} from './export.js';
+import { esc, fmtMinutes, safeSrc, splitShift, today, uid } from './format.js';
+import { clearMediaVault, initMediaVault, putMedia } from './idb.js';
+import {
+  destroyMap,
+  filterMapSearch,
+  focusMachine,
+  focusSite,
+  mountMap,
+  resetMapBounds,
+  setMapDisplayMode,
+} from './map.js';
+import {
+  dueCertificates,
+  fleetDial,
+  renderAlertSheet,
+  renderDataVault,
+  renderRoute,
+  renderSpotlight,
+} from './pages.js';
+import {
+  commit,
+  currentUserId,
+  descendants,
+  engineByCode,
+  engineById,
+  getState,
+  init,
+  machineByCode,
+  machineById,
+  machineTypeByCode,
+  newId,
+  nextEngineCode,
+  nextMachineCode,
+  nextRepairNumber,
+  personById,
+   repairByNumber,
+  replaceState,
+  resetData,
+  setCurrentUser,
+  staffIdsOf,
+} from './store.js';
+import { mountWeather } from './weather.js';
+
+const TITLES = {
+  overview: '指揮台',
+  machines: '機械設備',
+  engines: '動力引擎',
+  drills: '鑽具',
+  electrical: '電器',
+  tools: '地盤工具',
+  repairs: '維修工單',
+  hours: '機鐘打卡',
+  fleet: '設備總覽',
+  map: '地圖分佈',
+  papers: '證書及文件',
+  dept: '部門組織圖',
+  users: '人員管理',
+  stores: '物資倉務',
+};
+
+let draft = null;
+let meterDraft = null;
+let formCache = null;
+let specRows = [];
+let specTouched = false;
+let specFocus = false;
+let pendingTypePreview;
+let notice = '';
+let listQ = '';
+let mapQ = '';
+let lastPath = '';
+let lastView = '';
+let entered = false;
+let viewMode = localStorage.getItem('ckw-view-mode') === 'table' ? 'table' : 'cards';
+let dossierTab = '';
+const photoFocus = {};
+
+const state = init();
+
+const main = document.getElementById('app');
+const cmd = document.getElementById('cmd');
+const side = document.getElementById('side');
+const tab = document.getElementById('tab');
+
+window.addEventListener('hashchange', () => render());
+document.addEventListener('click', onClick);
+document.addEventListener('change', onChange);
+document.addEventListener('input', onInput);
+document.addEventListener('submit', (event) => event.preventDefault());
+document.addEventListener('keydown', onKeyDown);
+
+for (const id of ['sheet', 'ask', 'preview', 'spot']) {
+  const dialog = document.getElementById(id);
+  if (!dialog) continue;
+  dialog.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    closeDialog(dialog);
+  });
+  dialog.addEventListener('click', (event) => {
+    if (event.target === dialog) closeDialog(dialog);
+  });
+}
+
+if (!location.hash) history.replaceState(null, '', '#/');
+render();
+initMediaVault(state, () => {
+  commit();
+  render();
+});
+pushNotify();
+
+function onKeyDown(event) {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    openSpotlight();
+    return;
+  }
+  const dialog = document.getElementById('preview');
+  if (!dialog?.open) return;
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+  const dir = event.key === 'ArrowLeft' ? '-1' : '1';
+  const button = dialog.querySelector(`[data-act="photo-step"][data-dir="${dir}"]`);
+  if (!button || button.disabled) return;
+  event.preventDefault();
+  button.click();
+}
+
+function parseHash() {
+  const raw = location.hash.startsWith('#') ? location.hash.slice(1) : '/';
+  const [pathPart, qs] = raw.split('?');
+  const path = pathPart.startsWith('/') ? pathPart : `/${pathPart}`;
+  const parts = path.split('/').filter(Boolean);
+  const query = Object.fromEntries(new URLSearchParams(qs || ''));
+  return { path: path || '/', parts, query };
+}
+
+function render() {
+  const route = parseHash();
+  const viewKey = `${route.path}|${route.query.person || ''}|${route.query.machine || ''}|${route.query.engine || ''}|${route.query.type || ''}|${route.query.at || ''}|${route.query.site || ''}|${route.query.mstatus || ''}|${route.query.mtype || ''}|${route.query.company || ''}|${route.query.sort || ''}|${route.query.view || ''}|${route.query.page || ''}|${route.query.all || ''}`;
+  const pathChanged = route.path !== lastPath;
+  const viewChanged = viewKey !== lastView;
+  if (pathChanged) {
+    lastPath = route.path;
+    listQ = '';
+    mapQ = '';
+    dossierTab = '';
+  }
+  if (viewChanged) {
+    lastView = viewKey;
+    formCache = null;
+    notice = '';
+    setupDraft(route);
+    setupSpecs(route);
+    setupMeter(route);
+    entered = true;
+    for (const id of ['preview', 'sheet', 'spot']) {
+      const dialog = document.getElementById(id);
+      if (dialog?.open) closeDialog(dialog);
+    }
+  }
+  destroyMap();
+  const user = personById(currentUserId());
+  const due = dueCertificates(state).length;
+  paintChrome(route, user, due);
+  const machineCode = route.parts[0] === 'machines' ? route.parts[1] : '';
+  const focused = machineCode ? machineByCode(machineCode) : null;
+  main.innerHTML = renderRoute(route, {
+    state,
+    user,
+    draft,
+    formCache,
+    notice,
+    q: listQ,
+    mapQ,
+    routeQuery: route.query,
+    photoId: photoFocus[focused?.id] || '',
+    specRows,
+    typePreview: pendingTypePreview,
+    meterDraft,
+    viewMode,
+    dossierTab,
+  });
+  document.title = `${TITLES[route.parts[0]] || '指揮台'} // 機械部管理系統`;
+  if (!route.parts[0]) mountWeather(main);
+  if (route.parts[0] === 'fleet') {
+    const dial = main.querySelector('[data-dial]');
+    if (dial) drawDial(dial, fleetDial(state));
+  }
+  if (route.parts[0] === 'map') {
+    mountMap({
+      selectedCode: route.query.at || '',
+      selectedSite: route.query.site || '',
+      mstatus: route.query.mstatus || '',
+      company: route.query.company || '',
+      mtype: route.query.mtype || '',
+      q: mapQ,
+    });
+  }
+  if (specFocus) {
+    specFocus = false;
+    const labels = main.querySelectorAll('[name="specLabel"], [name="fieldLabel"]');
+    labels[labels.length - 1]?.focus();
+  }
+  applySearch();
+  if (entered) {
+    entered = false;
+    wireReadouts(main);
+    main.querySelector('h1')?.focus({ preventScroll: true });
+  }
+}
+
+function paintChrome(route, user, due) {
+  const section = route.parts[0] || 'overview';
+  const item = (id, zh, en, href, count = 0, opts = {}) => {
+    const current = section === id;
+    const classes = ['sub'];
+    if (opts.nest) classes.push('nest');
+    if (opts.staged) classes.push('is-staged');
+    const badge = count
+      ? `<span class="n">${count}</span>`
+      : opts.staged
+        ? '<span class="tag-staged">待開放</span>'
+        : '';
+    return `<a class="${classes.join(' ')}" href="${href}" ${current ? 'aria-current="page"' : ''}>${esc(zh)}<small>${esc(en)}</small>${badge}</a>`;
+  };
+  const block = (no, zh, en) => `<p class="group"><small>// ${esc(no)} ${esc(en)}</small><strong>${esc(zh)}</strong></p>`;
+  const homeCurrent = section === 'overview' ? ' aria-current="page"' : '';
+  const repairing = state.machines.filter((machine) => machine.status === '維修中').length;
+  const engineAlerts = (state.engines || []).filter((engine) => engineIsRepairing(engine, state.repairs)).length;
+  const openRepairs = state.repairs.filter((item) => item.status === 'open').length;
+
+  side.innerHTML = `<a class="brand" href="#/"><span class="seal" aria-hidden="true">機</span><span><small>ENDFIELD // PLANT</small>機械部系統</span></a>
+    <a class="head-link" href="#/"${homeCurrent}><small>// 01 Command Deck</small>戰術指揮台</a>
+    ${block('02', '設備與運維', 'Fleet & Ops')}
+    ${item('fleet', '設備總覽', 'Overview Console', '#/fleet', repairing)}
+    ${item('machines', '機械名冊', 'Machines', '#/machines')}
+    ${item('engines', '動力引擎', 'Engines', '#/engines', engineAlerts, { nest: true })}
+    ${item('hours', '機鐘打卡', 'Runtime Hours', '#/hours')}
+    ${item('map', '地圖分佈', 'Sector Map', '#/map')}
+    ${item('repairs', '維修工單', 'Work Orders', '#/repairs', openRepairs)}
+    ${item('drills', '鑽具設備', 'Drilling Tool', '#/drills', 0, { staged: true })}
+    ${item('electrical', '電器設備', 'Electrical', '#/electrical', 0, { staged: true })}
+    ${item('tools', '地盤工具', 'Site Tool', '#/tools', 0, { staged: true })}
+    ${block('03', '後勤與合規', 'Logistics')}
+    ${item('papers', '證書及圖紙', 'Certificates & Docs', '#/papers', due)}
+    ${item('stores', '物資倉務', 'Spare Stores', '#/stores', 0, { staged: true })}
+    ${block('04', '部門編制', 'Department')}
+    ${item('dept', '部門組織圖', 'Organization', '#/dept')}
+    ${item('users', '人員管理', 'Personnel', '#/users')}
+    <div class="side-foot"><b></b>AIC.LOCAL // IDB VAULT<br/>HK CONSTRUCTION SECTOR</div>`;
+
+  const roleInfo = ROLES.find((r) => r.code === user?.role);
+  const people = state.people
+    .map((person) => `<option value="${esc(person.id)}"${person.id === user?.id ? ' selected' : ''}>${esc(person.name)}</option>`)
+    .join('');
+  const dark =
+    document.documentElement.dataset.theme === 'dark' ||
+    (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
+
+  cmd.innerHTML = `<div class="topbar-meta">
+      <span class="sector-pill"><i></i>HK-SECTOR // ${esc(TITLES[section] || '指揮台')}</span>
+      <button class="spot-trigger" type="button" data-act="open-spot" aria-label="開啟全局搜尋">
+        <span>// 搜尋機械、工單、證書或人員</span>
+        <kbd>Ctrl+K</kbd>
+      </button>
+    </div>
+    <button class="ef-btn small" type="button" data-act="open-vault">數據與匯出</button>
+    <button class="ef-btn small" type="button" data-act="open-alerts">提醒${due ? ` <span class="alert-count">${due}</span>` : ''}</button>
+    <label class="who">
+      <span class="who-role">${esc(roleInfo?.zh || '人員')}</span>
+      <select id="who" aria-label="當前人員">${people}</select>
+    </label>
+    <button class="ef-btn small" type="button" data-act="theme" aria-pressed="${dark ? 'true' : 'false'}">${dark ? '淺色' : '深色'}</button>`;
+
+  const moreCurrent = ['fleet', 'engines', 'hours', 'drills', 'electrical', 'tools', 'papers', 'stores', 'dept', 'users'].includes(section);
+  const tabs = [
+    ['overview', 'Deck', '指揮', '#/'],
+    ['machines', 'Machines', '機械', '#/machines'],
+    ['repairs', 'Repairs', '維修', '#/repairs'],
+    ['map', 'Map', '地圖', '#/map'],
+  ];
+  tab.innerHTML = `${tabs.map(([id, en, zh, href]) => `<a href="${href}" ${section === id ? 'aria-current="page"' : ''}><small>${esc(en)}</small>${esc(zh)}</a>`).join('')}
+    <button type="button" data-act="open-more" ${moreCurrent ? 'aria-current="page"' : ''}><small>More</small>更多</button>`;
+}
+
+function setupMeter(route) {
+  meterDraft = null;
+  if (route.parts[0] !== 'hours') return;
+  const machines = state.machines
+    .filter((item) => Number.isFinite(Number(item.hours)))
+    .slice()
+    .sort((a, b) => a.code.localeCompare(b.code));
+  const preset = route.query.machine ? machines.find((m) => m.code === route.query.machine) : null;
+  const initial = preset || machines[0];
+  meterDraft = {
+    date: today(),
+    rows: initial ? [{ machineId: initial.id, reading: '' }] : [],
+  };
+}
+
+function pullMeter() {
+  const form = document.getElementById('meter-form');
+  if (!form || !meterDraft) return;
+  if (form.elements.date) meterDraft.date = form.elements.date.value;
+  meterDraft.rows = [...form.querySelectorAll('[data-meter-row]')].map((row) => ({
+    machineId: row.querySelector('[data-meter-machine]')?.value || '',
+    reading: row.querySelector('[data-meter-reading]')?.value ?? '',
+  }));
+}
+
+function batchLoadMeter(actor) {
+  pullMeter();
+  if (!meterDraft) return;
+  const existingMap = new Map(meterDraft.rows.map((r) => [r.machineId, r.reading]));
+  let pool = state.machines.filter((item) => Number.isFinite(Number(item.hours)));
+  if (actor.dataset.scope === 'active') pool = pool.filter((m) => m.status === '在場');
+  else if (actor.dataset.company) pool = pool.filter((m) => m.company === actor.dataset.company);
+  else if (actor.dataset.site) pool = pool.filter((m) => m.site === actor.dataset.site);
+  pool.sort((a, b) => a.code.localeCompare(b.code));
+  if (!pool.length) {
+    toast('沒有符合此條件的設備');
+    return;
+  }
+  meterDraft.rows = pool.map((m) => ({
+    machineId: m.id,
+    reading: existingMap.get(m.id) ?? '',
+  }));
+  notice = '';
+  render();
+  toast(`已載入 ${pool.length} 台機械`);
+}
+
+function paintMeterReading(input) {
+  const row = input.closest('[data-meter-row]');
+  if (!row) return;
+  const punch = input.value === '' ? null : meterPunch(row.dataset.previous, row.dataset.cumulative, input.value);
+  const run = row.querySelector('[data-meter-run]');
+  const sum = row.querySelector('[data-meter-sum]');
+  const shown = (value) => Number(value).toLocaleString('en-HK');
+  if (run) run.textContent = punch ? `${shown(punch.run)} 小時` : '—';
+  if (sum) sum.textContent = punch ? shown(punch.cumulative) : '—';
+  const slot = row.querySelector('.meter-now');
+  let flagEl = slot?.querySelector('.ef-state');
+  let note = slot?.querySelector('small');
+  if (punch?.replaced) {
+    if (!flagEl) {
+      flagEl = document.createElement('span');
+      flagEl.className = 'ef-state is-alert';
+      flagEl.textContent = '換新錶';
+      slot.append(flagEl);
+    }
+    if (!note) {
+      note = document.createElement('small');
+      note.textContent = '讀數低於上次，已視為換新錶。';
+      slot.append(note);
+    }
+  } else {
+    flagEl?.remove();
+    note?.remove();
+  }
+  const filled = [...document.querySelectorAll('[data-meter-reading]')].filter((item) => item.value !== '').length;
+  const total = document.querySelectorAll('[data-meter-row]').length;
+  const count = document.querySelector('.meter-foot .ef-field');
+  if (count) count.textContent = `已填寫 ${filled} / ${total} 列設備`;
+}
+
+function addMeterRow() {
+  pullMeter();
+  const used = new Set(meterDraft.rows.map((row) => row.machineId));
+  const pickedId = document.getElementById('add-meter-select')?.value || '';
+  const picked = pickedId && !used.has(pickedId) ? machineById(pickedId) : null;
+  const next =
+    picked ||
+    state.machines
+      .filter((item) => Number.isFinite(Number(item.hours)) && !used.has(item.id))
+      .sort((a, b) => a.code.localeCompare(b.code))[0];
+  if (!next) {
+    toast('所有可打卡機械皆已在列表中。');
+    return;
+  }
+  meterDraft.rows.push({ machineId: next.id, reading: '' });
+  render();
+}
+
+function removeMeterRow(index) {
+  pullMeter();
+  meterDraft.rows.splice(index, 1);
+  if (!meterDraft.rows.length) {
+    const first = state.machines.find((item) => Number.isFinite(Number(item.hours)));
+    if (first) meterDraft.rows.push({ machineId: first.id, reading: '' });
+  }
+  render();
+}
+
+function saveMeter(button) {
+  pullMeter();
+  if (!meterDraft.date) {
+    notice = flag('注意', '請填寫打卡日期。');
+    render();
+    return;
+  }
+  const filledRows = meterDraft.rows.filter((row) => String(row.reading).trim() !== '');
+  if (!filledRows.length) {
+    notice = flag('注意', '請至少填寫一部設備的本次讀數。');
+    render();
+    return;
+  }
+  const seen = new Set();
+  const punches = [];
+  for (const row of filledRows) {
+    const machine = machineById(row.machineId);
+    if (!machine || !Number.isFinite(Number(machine.hours))) {
+      notice = flag('注意', '請選擇有效的機械設備。');
+      render();
+      return;
+    }
+    if (seen.has(machine.id)) {
+      notice = flag('注意', `${machine.code} 重複出現兩次，請合併或移除重複列。`);
+      render();
+      return;
+    }
+    seen.add(machine.id);
+    const face = machine.meter == null || machine.meter === '' ? Number(machine.hours) || 0 : Number(machine.meter) || 0;
+    const punch = meterPunch(face, machine.hours, row.reading);
+    if (!punch || punch.run <= 0) {
+      notice = flag('注意', `${machine.code} 的讀數沒有增加運行時數。`);
+      render();
+      return;
+    }
+    punches.push({ machine, punch });
+  }
+  button.setAttribute('aria-busy', 'true');
+  if (!Array.isArray(state.hourLogs)) state.hourLogs = [];
+  for (const { machine, punch } of punches) {
+    const face = machine.meter == null || machine.meter === '' ? Number(machine.hours) || 0 : Number(machine.meter) || 0;
+    machine.hours = punch.cumulative;
+    machine.meter = punch.reading;
+    const engine = state.engines.find((item) => item.mountedMachineId === machine.id);
+    if (engine) {
+      engine.hours = (Number(engine.hours) || 0) + punch.run;
+      state.engineTrail.push(trailRow('hours', engine, machine, punch.run));
+    }
+    state.hourLogs.push({
+      id: newId('h-'),
+      date: meterDraft.date,
+      machineId: machine.id,
+      machineCode: machine.code,
+      previous: face,
+      reading: punch.reading,
+      replaced: punch.replaced,
+      runHours: punch.run,
+      cumulative: punch.cumulative,
+      engineId: engine?.id || '',
+    });
+  }
+  commit();
+  toast(`已成功提交 ${punches.length} 台機械機鐘`);
+  setupMeter(parseHash());
+  notice = '';
+  render();
+}
+
+function setupDraft(route) {
+  draft = null;
+  const [section, id, action] = route.parts;
+  if (section !== 'repairs') return;
+  if (id === 'new') {
+    draft = blankDraft();
+    const engine = engineByCode(route.query.engine || '');
+    if (engine) {
+      draft.assetKind = 'engine';
+      draft.engineId = engine.id;
+      draft.machineId = '';
+      draft.location = machineById(engine.mountedMachineId)?.site || '屯門工場';
+      draft.equipType = 'engine';
+      draft.step = 3;
+      return;
+    }
+    const machine = machineByCode(route.query.machine || '');
+    if (machine) {
+      draft.machineId = machine.id;
+      draft.location = machine.site;
+      draft.equipType = 'machine';
+      draft.step = 3;
+    }
+    return;
+  }
+  if (action === 'session') {
+    const repair = repairByNumber(id);
+    if (!repair || repair.status !== 'open') return;
+    if (repair.assetKind === 'engine') {
+      const engine = engineById(repair.engineId);
+      if (!engine) return;
+      draft = blankDraft();
+      draft.repairId = repair.id;
+      draft.assetKind = 'engine';
+      draft.engineId = engine.id;
+      draft.machineId = '';
+      draft.location = machineById(engine.mountedMachineId)?.site || '屯門工場';
+      draft.equipType = 'engine';
+      draft.step = 3;
+      return;
+    }
+    const machine = machineById(repair.machineId);
+    if (!machine) return;
+    draft = blankDraft();
+    draft.repairId = repair.id;
+    draft.machineId = machine.id;
+    draft.location = machine.site;
+    draft.equipType = 'machine';
+    draft.step = 3;
+  }
+  if (action === 'edit') {
+    const repair = repairByNumber(id);
+    const session = repair?.sessions.find((item) => item.id === route.parts[3]);
+    if (!repair || repair.status !== 'open' || !session) return;
+    const ids = staffIdsOf(session);
+    draft = blankDraft();
+    draft.sessionId = session.id;
+    draft.repairId = repair.id;
+    draft.assetKind = repair.assetKind === 'engine' ? 'engine' : 'machine';
+    draft.engineId = repair.engineId || '';
+    draft.machineId = repair.machineId || '';
+    draft.date = session.date;
+    draft.location = session.location || '';
+    draft.staffIds = ids.slice();
+    draft.staffId = ids[0] || '';
+    draft.start = session.start;
+    draft.end = session.end;
+    draft.type = session.type;
+    draft.fault = session.fault || '';
+    draft.process = session.process || '';
+    draft.parts = (session.parts || []).map((part) => ({
+      name: part.name || '',
+      qty: part.qty || '1',
+      partNo: part.partNo || '',
+    }));
+  }
+  if (!action && id && id !== 'new') {
+    const repair = repairByNumber(id);
+    if (!repair || repair.status !== 'draft' || repair.ownerId !== currentUserId()) return;
+    const session = repair.sessions[0];
+    const ids = session ? staffIdsOf(session) : [currentUserId()];
+    draft = blankDraft();
+    draft.repairId = repair.id;
+    draft.assetKind = repair.assetKind === 'engine' ? 'engine' : 'machine';
+    draft.equipType = draft.assetKind;
+    draft.engineId = repair.engineId || '';
+    draft.machineId = repair.machineId || '';
+    draft.step = Math.min(Math.max(repair.draftStep || 1, 1), 3);
+    if (!session) return;
+    draft.date = session.date || draft.date;
+    draft.location = session.location || '';
+    draft.staffIds = ids.slice();
+    draft.staffId = ids[0] || '';
+    draft.start = session.start || draft.start;
+    draft.end = session.end || draft.end;
+    draft.type = session.type || draft.type;
+    draft.fault = session.fault || '';
+    draft.process = session.process || '';
+    draft.parts = (session.parts || []).map((part) => ({
+      name: part.name || '',
+      qty: part.qty || '1',
+      partNo: part.partNo || '',
+    }));
+  }
+}
+
+function setupSpecs(route) {
+  specRows = [];
+  specTouched = false;
+  pendingTypePreview = undefined;
+  const [section, id, action] = route.parts;
+  if (section === 'machines' && id === 'types') {
+    const type = action && action !== 'new' ? machineTypeByCode(action) : null;
+    specRows = (type?.fields || []).map((row) => ({
+      key: row.key || '',
+      label: row.label || '',
+      unit: row.unit || '',
+      value: '',
+    }));
+    specTouched = Boolean(type);
+    return;
+  }
+  if (section === 'engines' && (id === 'new' || action === 'edit')) {
+    const engine = id === 'new' ? null : engineByCode(id);
+    specRows = (engine?.specList || []).map((row) => ({
+      label: row.label || '',
+      unit: row.unit || '',
+      value: row.value || '',
+    }));
+    specTouched = Boolean(engine);
+    return;
+  }
+  const editing = section === 'machines' && (id === 'new' || action === 'edit');
+  if (!editing) return;
+  const machine = id === 'new' ? null : machineByCode(id);
+  if (machine && Array.isArray(machine.specList)) {
+    specRows = machine.specList.map((row) => ({
+      label: row.label || '',
+      unit: row.unit || '',
+      value: row.value || '',
+    }));
+    specTouched = true;
+    return;
+  }
+  specRows = templateRows(machine?.type || route.query.type || state.machineTypes[0]?.code || 'CC', machine);
+}
+
+function templateRows(typeCode, machine) {
+  const type = machineTypeByCode(typeCode);
+  if (!type) return [];
+  return type.fields.map((field) => ({
+    label: field.label,
+    unit: field.unit,
+    value: machine && machine.type === typeCode && field.key ? String(machine.specs?.[field.key] ?? '') : '',
+  }));
+}
+
+function specFormId() {
+  if (document.getElementById('machine-form')) return 'machine-form';
+  if (document.getElementById('engine-form')) return 'engine-form';
+  if (document.getElementById('type-form')) return 'type-form';
+  return '';
+}
+
+function pullSpecs() {
+  const id = specFormId();
+  const form = id ? document.getElementById(id) : null;
+  if (!form) return;
+  const data = new FormData(form);
+  if (id === 'type-form') {
+    const labels = data.getAll('fieldLabel');
+    const units = data.getAll('fieldUnit');
+    const keys = data.getAll('fieldKey');
+    specRows = labels.map((label, index) => ({
+      key: String(keys[index] ?? ''),
+      label: String(label),
+      unit: String(units[index] ?? ''),
+      value: '',
+    }));
+    return;
+  }
+  const labels = data.getAll('specLabel');
+  const values = data.getAll('specValue');
+  const units = data.getAll('specUnit');
+  specRows = labels.map((label, index) => ({
+    label: String(label),
+    value: String(values[index] ?? ''),
+    unit: String(units[index] ?? ''),
+  }));
+}
+
+function blankDraft() {
+  return {
+    step: 1,
+    repairId: '',
+    equipType: '',
+    assetKind: 'machine',
+    engineId: '',
+    machineId: state.machines[0]?.id || '',
+    date: today(),
+    location: '',
+    staffId: currentUserId(),
+    staffIds: [currentUserId()],
+    start: '08:00',
+    end: '18:00',
+    type: '保養',
+    fault: '',
+    process: '',
+    parts: [],
+  };
+}
+
+function capture() {
+  if (document.getElementById('repair-form')) pullRepair();
+  else if (document.getElementById('meter-form')) pullMeter();
+  else if (specFormId()) {
+    pullSpecs();
+    formCache = rememberForm(specFormId());
+  } else if (document.getElementById('cert-form')) formCache = readForm('cert-form');
+  else if (document.getElementById('doc-form')) formCache = readForm('doc-form');
+  else if (document.getElementById('person-form')) formCache = readForm('person-form');
+}
+
+function onClick(event) {
+  const dialogLink = event.target.closest('dialog a[href^="#"]');
+  if (dialogLink) {
+    const dialog = dialogLink.closest('dialog');
+    if (dialog?.open) closeDialog(dialog);
+  }
+  const closer = event.target.closest('[data-close]');
+  if (closer) {
+    const dialog = closer.closest('dialog');
+    if (dialog) closeDialog(dialog, closer.dataset.close || '');
+    return;
+  }
+  const go = event.target.closest('[data-go]');
+  if (go) {
+    const dialog = go.closest('dialog');
+    if (dialog?.open) closeDialog(dialog);
+    location.hash = go.dataset.go;
+    return;
+  }
+  const actor = event.target.closest('[data-act]');
+  if (!actor) return;
+  const act = actor.dataset.act;
+  if (act === 'theme') flipTheme(event, actor);
+  else if (act === 'open-alerts') openSheet(renderAlertSheet(state));
+  else if (act === 'open-more') openMore();
+  else if (act === 'open-vault') openDataVault();
+  else if (act === 'open-spot') openSpotlight();
+  else if (act === 'export-json') {
+    downloadJsonBackup(state);
+    toast('已匯出完整 JSON 備份');
+  } else if (act === 'export-csv') {
+    const kind = actor.dataset.kind;
+    if (kind === 'machines') exportMachinesCsv(state);
+    else if (kind === 'repairs') exportRepairsCsv(state);
+    else if (kind === 'hours') exportHoursCsv(state);
+    else if (kind === 'certs') exportCertsCsv(state);
+    toast('CSV 報表已下載');
+  } else if (act === 'set-accent') {
+    setAccent(actor.dataset.accent || '');
+  } else if (act === 'view-mode') {
+    viewMode = actor.dataset.mode === 'table' ? 'table' : 'cards';
+    try {
+      localStorage.setItem('ckw-view-mode', viewMode);
+    } catch {}
+    render();
+  } else if (act === 'dossier-tab') {
+    dossierTab = actor.dataset.tab || 'specs';
+    render();
+  } else if (act === 'pick-site') {
+    pickSitePreset(actor);
+  } else if (act === 'batch-meter') {
+    batchLoadMeter(actor);
+  } else if (act === 'map-fit') {
+    resetMapBounds();
+  } else if (act === 'map-mode') {
+    setMapDisplayMode(actor.dataset.mode || 'auto');
+  } else if (act === 'site-focus') {
+    focusSite(actor.dataset.site || '', false);
+  } else if (act === 'site-expand') {
+    focusSite(actor.dataset.site || '', true);
+  } else if (act === 'enable-notify') enableNotify();
+  else if (act === 'filter') setQuery({ [actor.dataset.key]: actor.dataset.value || '' });
+  else if (act === 'repair-scope') setRepairScope(actor.dataset.value || '');
+  else if (act === 'continue-repair') continueRepair(actor.dataset.id);
+  else if (act === 'repair-kind') pickRepairKind(actor.dataset.kind);
+  else if (act === 'new-repair') {
+    pullRepair();
+    draft.repairId = '';
+    draft.assetKind = 'machine';
+    draft.engineId = '';
+    if (!draft.machineId) draft.machineId = state.machines[0]?.id || '';
+    notice = '';
+    render();
+  } else if (act === 'step') {
+    pullRepair();
+    draft.step = Number(actor.dataset.step);
+    notice = '';
+    render();
+  } else if (act === 'repair-next') repairNext();
+  else if (act === 'repair-submit') submitRepair(actor.dataset.finish === '1', actor);
+  else if (act === 'save-draft') saveDraft();
+  else if (act === 'save-session') saveSession();
+  else if (act === 'add-spec') {
+    pullSpecs();
+    specTouched = true;
+    specRows.push({ key: '', label: '', unit: '', value: '' });
+    const formId = specFormId();
+    if (formId) formCache = rememberForm(formId);
+    specFocus = true;
+    notice = '';
+    render();
+  } else if (act === 'remove-spec') {
+    pullSpecs();
+    specTouched = true;
+    specRows.splice(Number(actor.dataset.index), 1);
+    const formId = specFormId();
+    if (formId) formCache = rememberForm(formId);
+    notice = '';
+    render();
+  } else if (act === 'add-part') {
+    pullRepair();
+    draft.parts.push({ name: '', qty: '1', partNo: '' });
+    render();
+  } else if (act === 'remove-part') {
+    pullRepair();
+    draft.parts.splice(Number(actor.dataset.index), 1);
+    render();
+  } else if (act === 'complete-repair') completeRepair(actor.dataset.id);
+  else if (act === 'delete-repair') removeRepair(actor.dataset.id);
+  else if (act === 'save-machine') saveMachine(actor);
+  else if (act === 'delete-machine') removeMachine(actor.dataset.id);
+  else if (act === 'save-type') saveType(actor);
+  else if (act === 'clear-type-preview') clearTypePreview();
+  else if (act === 'delete-type') removeType(actor.dataset.code);
+  else if (act === 'save-engine') saveEngine(actor);
+  else if (act === 'delete-engine') removeEngine(actor.dataset.id);
+  else if (act === 'mount-engine') mountEngine(actor);
+  else if (act === 'unmount-engine') unmountEngine(actor.dataset.id);
+  else if (act === 'save-person') savePerson(actor.dataset.id);
+  else if (act === 'delete-person') removePerson(actor.dataset.id);
+  else if (act === 'select-person') {
+    location.hash = `#/users?person=${encodeURIComponent(actor.dataset.id)}`;
+  } else if (act === 'save-cert') saveCert(actor);
+  else if (act === 'delete-cert') removeCert(actor.dataset.id);
+  else if (act === 'save-doc') saveDoc(actor);
+  else if (act === 'delete-doc') removeDoc(actor.dataset.id);
+  else if (act === 'preview-doc') previewDoc(actor.dataset.source, actor.dataset.id);
+  else if (act === 'preview-photo') previewPhoto(actor.dataset.id, actor.dataset.photo);
+  else if (act === 'preview-library') previewLibrary(actor.dataset.id, actor.dataset.photo);
+  else if (act === 'photo-step') stepPhoto(actor.dataset.id, actor.dataset.dir, actor.dataset.view === '1', actor.dataset.source || '');
+  else if (act === 'delete-photo') removePhoto(actor.dataset.id, actor.dataset.photo);
+  else if (act === 'make-cover') makeCover(actor.dataset.id, actor.dataset.photo);
+  else if (act === 'delete-library') removeLibraryPhoto(actor.dataset.id, actor.dataset.photo);
+  else if (act === 'map-focus') focusMachine(actor.dataset.code);
+  else if (act === 'save-meter') saveMeter(actor);
+  else if (act === 'add-meter') addMeterRow();
+  else if (act === 'remove-meter') removeMeterRow(Number(actor.dataset.index));
+  else if (act === 'reset-data') resetAll();
+  else if (act === 'pick-staff') openStaffPicker();
+  else if (act === 'apply-staff') applyStaff();
+}
+
+function onChange(event) {
+  const target = event.target;
+  if (target.id === 'who') {
+    capture();
+    setCurrentUser(target.value);
+    if (draft && !document.getElementById('repair-form')?.querySelector('[name="staffId"]')) {
+      draft.staffId = target.value;
+      draft.staffIds = target.value ? [target.value] : [];
+    }
+    render();
+    return;
+  }
+  if (target.matches('[data-backup-import]')) {
+    importBackupFile(target);
+    return;
+  }
+  if (target.matches('[data-repair-filter]')) {
+    setQuery({ [target.dataset.repairFilter]: target.value });
+    return;
+  }
+  if (target.matches('[data-batch-site]')) {
+    if (target.value) batchLoadMeter({ dataset: { site: target.value } });
+    return;
+  }
+  if (target.matches('[data-meter-machine]')) {
+    pullMeter();
+    render();
+    return;
+  }
+  if (target.matches('[data-type-select]')) {
+    pullSpecs();
+    const data = readForm('machine-form');
+    const editingId = document.querySelector('[data-act="save-machine"]')?.dataset.id || '';
+    const prefix = String(data.code || '').replace(/\d+$/, '');
+    if (!editingId && (!data.code || data.code === nextMachineCode(prefix || data.type))) {
+      data.code = nextMachineCode(data.type);
+    }
+    if (!specTouched) specRows = templateRows(data.type, machineById(editingId));
+    formCache = data;
+    notice = '';
+    render();
+    return;
+  }
+  if (target.matches('[data-cert-form]')) {
+    const data = readForm('cert-form');
+    const meta = CERT_FORMS.find((item) => item.code === data.form);
+    if (meta) data.leadDays = String(meta.lead);
+    formCache = data;
+    render();
+    return;
+  }
+  if (target.matches('[data-photo-for]')) addPhoto(target);
+  if (target.matches('[data-library-for]')) addLibraryPhoto(target);
+  if (target.matches('[data-type-preview]')) setTypePreview(target);
+}
+
+function onInput(event) {
+  const target = event.target;
+  if (target.id === 'spot-input') {
+    const dialog = document.getElementById('spot');
+    const slot = dialog?.querySelector('#spot-results');
+    if (slot) {
+      const tmp = document.createElement('div');
+      tmp.innerHTML = renderSpotlight(state, target.value);
+      slot.innerHTML = tmp.querySelector('#spot-results')?.innerHTML || '';
+    }
+    return;
+  }
+  if (target.matches('[data-map-search]')) {
+    mapQ = target.value;
+    filterMapSearch(mapQ);
+    const qLower = mapQ.trim().toLowerCase();
+    document.querySelectorAll('#map-list > li').forEach((card) => {
+      card.hidden = qLower ? !card.textContent.toLowerCase().includes(qLower) : false;
+    });
+    return;
+  }
+  if (target.matches('[data-search]')) {
+    const wasEmpty = !listQ.trim();
+    listQ = target.value;
+    const isEmpty = !listQ.trim();
+    const route = parseHash();
+    const onMachineList =
+      route.parts[0] === 'machines' &&
+      (route.query.view === 'all' || route.parts[1] === 'type') &&
+      route.query.all !== '1';
+    if (onMachineList && wasEmpty !== isEmpty) {
+      const pos = target.selectionStart ?? listQ.length;
+      render();
+      const fresh = main.querySelector('[data-search]');
+      if (fresh) {
+        fresh.focus({ preventScroll: true });
+        try {
+          fresh.setSelectionRange(pos, pos);
+        } catch {}
+      }
+      return;
+    }
+    applySearch();
+    return;
+  }
+  if (target.name === 'specLabel' || target.name === 'specUnit' || target.name === 'fieldLabel' || target.name === 'fieldUnit') {
+    specTouched = true;
+  }
+  if (target.matches('[data-meter-reading]')) {
+    paintMeterReading(target);
+    return;
+  }
+  if (target.name === 'start' || target.name === 'end') {
+    if (draft) {
+      draft.start = target.form.elements.start.value;
+      draft.end = target.form.elements.end.value;
+    }
+    const slot = document.getElementById('shift-readout');
+    if (slot) slot.innerHTML = shiftHtml(splitShift(target.form.elements.start.value, target.form.elements.end.value));
+  }
+}
+
+function pickSitePreset(actor) {
+  const form = document.getElementById('machine-form');
+  if (!form) return;
+  pullSpecs();
+  const data = readForm('machine-form');
+  data.site = actor.dataset.site || '';
+  data.lat = actor.dataset.lat || '';
+  data.lng = actor.dataset.lng || '';
+  formCache = data;
+  render();
+  toast(`已帶入 ${data.site} 座標`);
+}
+
+function openDataVault() {
+  const dialog = document.getElementById('ask');
+  dialog.innerHTML = renderDataVault(state);
+  if (!dialog.open) dialog.showModal();
+}
+
+function openSpotlight() {
+  const dialog = document.getElementById('spot');
+  if (!dialog) return;
+  dialog.innerHTML = renderSpotlight(state, '');
+  if (!dialog.open) dialog.showModal();
+  dialog.querySelector('#spot-input')?.focus();
+}
+
+function setAccent(code) {
+  const html = document.documentElement;
+  if (!code) {
+    html.removeAttribute('data-ef-accent');
+    try {
+      localStorage.removeItem('ef-accent');
+    } catch {}
+  } else {
+    html.setAttribute('data-ef-accent', code);
+    try {
+      localStorage.setItem('ef-accent', code);
+    } catch {}
+  }
+  const dialog = document.getElementById('ask');
+  if (dialog?.open && dialog.querySelector('.vault-panel')) {
+    dialog.innerHTML = renderDataVault(state);
+  }
+  toast('已切換終端信號色');
+}
+
+async function importBackupFile(input) {
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  try {
+    const nextState = await parseAndRestoreBackup(file);
+    replaceState(nextState);
+    const dialog = document.getElementById('ask');
+    if (dialog?.open) closeDialog(dialog);
+    toast('備份已成功還原');
+    render();
+  } catch {
+    toast('備份檔格式不正確或無法解析');
+  }
+}
+
+function shiftHtml(shift) {
+  if (!shift) return '<p class="ef-notice" data-flag="注意">請填寫開始和結束時間。</p>';
+  const note = shift.overnight ? '<p class="ef-notice" data-flag="跨日">結束時間不晚於開始，這次會當成跨日計算。</p>' : '';
+  return `${note}<span class="ef-kv"><span>正班</span><span>${esc(fmtMinutes(shift.regularMin))}</span></span>
+    <span class="ef-kv"><span>加班</span><span>${esc(fmtMinutes(shift.otMin))}</span></span>
+    <span class="ef-kv"><span>合計</span><span>${esc(fmtMinutes(shift.totalMin))}</span></span>`;
+}
+
+function applySearch() {
+  const slot = document.getElementById('list-slot');
+  if (!slot) return;
+  const q = listQ.trim().toLowerCase();
+  const rows = slot.querySelectorAll('[data-search-row], .ef-records > li');
+  rows.forEach((row) => {
+    row.hidden = q ? !row.textContent.toLowerCase().includes(q) : false;
+  });
+  slot.querySelectorAll('.group').forEach((group) => {
+    const items = [...group.querySelectorAll('[data-search-row], .ef-records > li')];
+    group.hidden = items.length > 0 && items.every((row) => row.hidden);
+  });
+  const empty = document.getElementById('list-empty');
+  if (!empty) return;
+  const visibleCount = [...rows].filter((r) => !r.hidden).length;
+  empty.hidden = rows.length === 0 ? !q : visibleCount > 0;
+}
+
+function setQuery(patch) {
+  const route = parseHash();
+  const query = { ...route.query, ...patch };
+  if (!('page' in patch) && !('all' in patch)) delete query.page;
+  for (const [key, value] of Object.entries(query)) if (!value) delete query[key];
+  const qs = new URLSearchParams(query).toString();
+  location.hash = `${route.path}${qs ? `?${qs}` : ''}`;
+}
+
+function setRepairScope(value) {
+  setQuery({ mine: value === 'mine' ? '1' : '' });
+}
+
+function openStaffPicker() {
+  if (!draft) return;
+  pullRepair();
+  const picked = new Set(draft.staffIds || []);
+  const rows = state.people
+    .map(
+      (person) => `<tr>
+      <td><input type="checkbox" name="pickStaff" value="${esc(person.id)}"${picked.has(person.id) ? ' checked' : ''} aria-label="${esc(person.name)}"></td>
+      <td>${esc(person.name)}</td>
+      <td>${esc(person.title)}</td>
+    </tr>`,
+    )
+    .join('');
+  const dialog = document.getElementById('ask');
+  dialog.innerHTML = `<div class="ef-panel">
+    <h2>選擇負責及參與人員</h2>
+    <p class="ef-lede">可勾選多於一位協作人員。</p>
+    <div class="staff-scroll"><table class="staff-table">
+      <thead><tr><th></th><th>姓名</th><th>職位</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+    <p class="ef-actions">
+      <button class="ef-btn go" type="button" data-act="apply-staff">確定套用</button>
+      <button class="ef-btn" type="button" data-close>取消</button>
+    </p>
+  </div>`;
+  if (!dialog.open) dialog.showModal();
+}
+
+function applyStaff() {
+  const ids = [...document.querySelectorAll('#ask [name="pickStaff"]:checked')].map((box) => box.value);
+  draft.staffIds = ids;
+  draft.staffId = ids[0] || '';
+  closeDialog(document.getElementById('ask'));
+  render();
+}
+
+function pullRepair() {
+  const form = document.getElementById('repair-form');
+  if (!form || !draft) return;
+  const data = new FormData(form);
+  for (const key of ['machineId', 'engineId', 'date', 'location', 'start', 'end', 'type', 'fault', 'process']) {
+    if (data.has(key)) draft[key] = String(data.get(key) || '');
+  }
+  if (form.querySelector('[name="staffId"]')) {
+    draft.staffIds = data.getAll('staffId').map(String).filter(Boolean);
+    draft.staffId = draft.staffIds[0] || '';
+  }
+  if (form.elements.partName) {
+    const names = data.getAll('partName');
+    const qtys = data.getAll('partQty');
+    const nos = data.getAll('partNo');
+    draft.parts = names.map((name, index) => ({
+      name: String(name).trim(),
+      qty: String(qtys[index] || '1').trim(),
+      partNo: String(nos[index] || '').trim(),
+    }));
+  }
+}
+
+function continueRepair(id) {
+  pullRepair();
+  const repair = state.repairs.find((item) => item.id === id);
+  if (!repair || repair.status !== 'open') return;
+  draft.repairId = repair.id;
+  if (repair.assetKind === 'engine') {
+    const engine = engineById(repair.engineId);
+    if (!engine) return;
+    draft.assetKind = 'engine';
+    draft.engineId = engine.id;
+    draft.machineId = '';
+    draft.location = draft.location || machineById(engine.mountedMachineId)?.site || '屯門工場';
+  } else {
+    const machine = machineById(repair.machineId);
+    if (!machine) return;
+    draft.assetKind = 'machine';
+    draft.engineId = '';
+    draft.machineId = machine.id;
+    draft.location = draft.location || machine.site;
+  }
+  draft.equipType = draft.assetKind;
+  draft.step = 3;
+  notice = '';
+  render();
+}
+
+function pickRepairKind(kind) {
+  pullRepair();
+  draft.equipType = kind || '';
+  draft.repairId = '';
+  if (kind !== 'machine' && kind !== 'engine') {
+    notice = flag('注意', '這類設備的維修登記將於第二階段開放。');
+    render();
+    return;
+  }
+  draft.assetKind = kind;
+  if (kind === 'engine') {
+    draft.machineId = '';
+    draft.engineId = state.engines[0]?.id || '';
+    draft.location = machineById(engineById(draft.engineId)?.mountedMachineId)?.site || '屯門工場';
+  } else {
+    draft.engineId = '';
+    draft.machineId = state.machines[0]?.id || '';
+    draft.location = machineById(draft.machineId)?.site || '';
+  }
+  draft.step = 2;
+  notice = '';
+  render();
+}
+
+function repairNext() {
+  pullRepair();
+  const problem = draft.step === 2 ? validateAssetChoice() : '';
+  if (problem) {
+    notice = flag('注意', problem);
+    render();
+    return;
+  }
+  if (draft.step === 2 && !draft.repairId && draft.assetKind !== 'engine') {
+    const machine = machineById(draft.machineId);
+    if (machine && !draft.location) draft.location = machine.site;
+  }
+  if (draft.step === 2 && !draft.repairId && draft.assetKind === 'engine') {
+    const host = machineById(engineById(draft.engineId)?.mountedMachineId);
+    if (host && !draft.location) draft.location = host.site;
+  }
+  draft.step += 1;
+  notice = '';
+  render();
+}
+
+function validateAssetChoice() {
+  if (draft.repairId) return '';
+  if (draft.assetKind === 'engine') {
+    return draft.engineId ? '' : '請選擇引擎，或接續一項未完成的維修。';
+  }
+  return draft.machineId ? '' : '請選擇機械，或接續一項未完成的維修。';
+}
+
+function validateRepairDetails() {
+  if (!draft.date || !draft.location.trim() || !draft.staffIds?.length) return '請填寫日期、地點和負責人員。';
+  const shift = splitShift(draft.start, draft.end);
+  if (!shift || shift.totalMin <= 0) return '請填寫有效的開始和結束時間。';
+  if (!REPAIR_TYPES.includes(draft.type)) return '請選擇維修類型。';
+  if (draft.type === '突發維修' && !draft.fault.trim()) return '突發維修必須填寫故障原因。';
+  if (!draft.process.trim()) return '請填寫維修及處理過程。';
+  return '';
+}
+
+function submitRepair(finish, button) {
+  pullRepair();
+  const problem = validateRepairDetails();
+  if (problem) {
+    notice = flag('注意', problem);
+    render();
+    return;
+  }
+  button.setAttribute('aria-busy', 'true');
+  const session = {
+    id: uid('s-'),
+    date: draft.date,
+    location: draft.location.trim(),
+    staffId: draft.staffIds[0] || '',
+    staffIds: draft.staffIds.slice(),
+    start: draft.start,
+    end: draft.end,
+    type: draft.type,
+    fault: draft.fault.trim(),
+    process: draft.process.trim(),
+    parts: draft.parts.filter((part) => part.name),
+  };
+  let repair = state.repairs.find((item) => item.id === draft.repairId);
+  if (repair?.status === 'draft') {
+    if (repair.ownerId !== currentUserId()) {
+      toast('這份草稿不是你的');
+      return;
+    }
+    session.id = repair.sessions[0]?.id || session.id;
+    repair.sessions = [session];
+    repair.assetKind = draft.assetKind === 'engine' ? 'engine' : 'machine';
+    repair.engineId = repair.assetKind === 'engine' ? draft.engineId : '';
+    repair.machineId = repair.assetKind === 'engine' ? '' : draft.machineId;
+    delete repair.draftStep;
+  } else if (repair) {
+    repair.sessions.push(session);
+  } else {
+    const engineJob = draft.assetKind === 'engine';
+    repair = {
+      id: newId('r-'),
+      number: nextRepairNumber(),
+      assetKind: engineJob ? 'engine' : 'machine',
+      engineId: engineJob ? draft.engineId : '',
+      machineId: engineJob ? '' : draft.machineId,
+      status: 'open',
+      openedOn: draft.date,
+      closedOn: '',
+      sessions: [session],
+    };
+    state.repairs.push(repair);
+  }
+  if (finish) {
+    repair.status = 'done';
+    repair.closedOn = draft.date;
+    if (repair.assetKind === 'engine' && session.type === '保養') {
+      const eng = engineById(repair.engineId);
+      if (eng) eng.lastServiceHours = Number(eng.hours) || 0;
+    }
+  } else {
+    repair.status = 'open';
+  }
+  if (repair.assetKind !== 'engine') syncMachine(repair.machineId);
+  commit();
+  toast(finish ? `${repair.number} 已完成結案` : `${repair.number} 已保存，後續可續做`);
+  location.hash = `#/repairs/${repair.number}`;
+}
+
+function saveDraft() {
+  pullRepair();
+  const engineJob = draft?.assetKind === 'engine';
+  if (!draft || (engineJob ? !draft.engineId : !draft.machineId)) {
+    toast('請先選擇機械或引擎');
+    return;
+  }
+  const session = {
+    id: uid('s-'),
+    date: draft.date,
+    location: draft.location.trim(),
+    staffId: draft.staffIds?.[0] || currentUserId(),
+    staffIds: (draft.staffIds?.length ? draft.staffIds : [currentUserId()]).slice(),
+    start: draft.start,
+    end: draft.end,
+    type: draft.type,
+    fault: draft.fault.trim(),
+    process: draft.process.trim(),
+    parts: (draft.parts || []).filter((part) => part.name),
+  };
+  let repair = state.repairs.find((item) => item.id === draft.repairId);
+  if (repair && (repair.status !== 'draft' || repair.ownerId !== currentUserId())) {
+    toast('這項紀錄不能存成草稿');
+    return;
+  }
+  if (repair) {
+    session.id = repair.sessions[0]?.id || session.id;
+    repair.sessions = [session];
+    repair.assetKind = engineJob ? 'engine' : 'machine';
+    repair.engineId = engineJob ? draft.engineId : '';
+    repair.machineId = engineJob ? '' : draft.machineId;
+    repair.draftStep = draft.step;
+  } else {
+    repair = {
+      id: newId('r-'),
+      number: nextRepairNumber(),
+      assetKind: engineJob ? 'engine' : 'machine',
+      engineId: engineJob ? draft.engineId : '',
+      machineId: engineJob ? '' : draft.machineId,
+      status: 'draft',
+      ownerId: currentUserId(),
+      draftStep: draft.step,
+      openedOn: draft.date,
+      closedOn: '',
+      sessions: [session],
+    };
+    state.repairs.push(repair);
+  }
+  commit();
+  toast(`${repair.number} 已存成草稿`);
+  location.hash = '#/repairs?status=draft';
+}
+
+function saveSession() {
+  pullRepair();
+  const repair = state.repairs.find((item) => item.id === draft?.repairId);
+  const session = repair?.sessions.find((item) => item.id === draft?.sessionId);
+  if (!repair || !session || repair.status !== 'open') {
+    toast('這項維修已完成，不能再改');
+    return;
+  }
+  const problem = validateRepairDetails();
+  if (problem) {
+    notice = flag('注意', problem);
+    render();
+    return;
+  }
+  Object.assign(session, {
+    date: draft.date,
+    location: draft.location.trim(),
+    staffId: draft.staffIds[0] || '',
+    staffIds: draft.staffIds.slice(),
+    start: draft.start,
+    end: draft.end,
+    type: draft.type,
+    fault: draft.fault.trim(),
+    process: draft.process.trim(),
+    parts: draft.parts.filter((part) => part.name),
+  });
+  commit();
+  toast('出勤紀錄已更新');
+  location.hash = `#/repairs/${repair.number}`;
+}
+
+function completeRepair(id) {
+  const repair = state.repairs.find((item) => item.id === id);
+  if (!repair) return;
+  repair.status = 'done';
+  repair.closedOn = today();
+  if (repair.assetKind !== 'engine') syncMachine(repair.machineId);
+  commit();
+  toast(`${repair.number} 已標為完成`);
+  render();
+}
+
+function syncMachine(machineId) {
+  const machine = machineById(machineId);
+  if (!machine) return;
+  const open = state.repairs.some((item) => item.machineId === machineId && item.status === 'open');
+  if (open && machine.status === '在場') machine.status = '維修中';
+  if (!open && machine.status === '維修中') machine.status = '在場';
+}
+
+async function removeRepair(id) {
+  const repair = state.repairs.find((item) => item.id === id);
+  if (!repair) return;
+  const ok = await ask('刪除這項維修', `${repair.number} 和裡面每一次出勤紀錄會一併刪除。`, '確認刪除');
+  if (!ok) return;
+  state.repairs = state.repairs.filter((item) => item.id !== id);
+  if (repair.assetKind !== 'engine') syncMachine(repair.machineId);
+  commit();
+  toast('工單已刪除');
+  location.hash = '#/repairs';
+}
+
+async function saveMachine(button) {
+  pullSpecs();
+  const data = readForm('machine-form');
+  const type = machineTypeByCode(data.type);
+  if (!type) return failMachine(data, '請選擇機械種類。');
+  let code = String(data.code || '').trim().toUpperCase();
+  if (!code) code = nextMachineCode(type.code);
+  if (!code.startsWith(type.code) || !/^[A-Z]+\d+$/.test(code)) {
+    return failMachine(data, `編號要用 ${type.code} 加號碼，例如 ${type.code}01。`);
+  }
+  const id = button.dataset.id;
+  if (state.machines.some((item) => item.code === code && item.id !== id)) return failMachine(data, '這個編號已經被使用。');
+  if (!COMPANIES.includes(data.company)) return failMachine(data, '請選擇所屬公司。');
+  if (!DISCIPLINES.some((item) => item.code === data.discipline)) return failMachine(data, '請選擇工程類別。');
+  if (!STATUSES.includes(data.status)) return failMachine(data, '請選擇狀態。');
+  for (const key of ['manufacturer', 'model', 'serial', 'site']) {
+    if (!String(data[key] || '').trim()) return failMachine(data, '廠商、型號、序列號和所在地盤皆為必填。');
+  }
+  const year = Number(data.yearMade);
+  if (!Number.isInteger(year) || year < 1970 || year > 2035) return failMachine(data, '請填寫合理的出廠年份 (1970–2035)。');
+  const hours = Number(data.hours);
+  if (!Number.isFinite(hours) || hours < 0) return failMachine(data, '請填寫累計運行機鐘。');
+  const lat = Number(data.lat);
+  const lng = Number(data.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return failMachine(data, '請填寫地盤的緯度和經度（或點選上方常用地盤快速帶入）。');
+  const specList = [];
+  for (const row of specRows) {
+    const label = row.label.trim();
+    const value = row.value.trim();
+    const unit = row.unit.trim();
+    if (!label && !value && !unit) continue;
+    if (!label) return failMachine(data, '請為每一項規格填寫名稱，或移除空白項。');
+    specList.push({ label, value, unit });
+  }
+  const prior = state.machines.find((item) => item.id === id);
+  const mounted = prior ? state.engines.find((item) => item.mountedMachineId === prior.id) : null;
+  if (mounted && !type.mountsEngine) return failMachine(data, '這台機械已掛載引擎，不能改為不可掛載引擎的種類。');
+  button.setAttribute('aria-busy', 'true');
+  let linkedNote = '';
+  if (prior && mounted) {
+    const applied = applyHourLink(mounted.hours, prior.hours, hours);
+    if (applied.delta > 0) {
+      mounted.hours = applied.engineHours;
+      state.engineTrail.push(trailRow('hours', mounted, { id: prior.id, code, hours }, applied.delta));
+      linkedNote = `引擎 ${mounted.code} 機鐘同步增加 ${applied.delta} 小時`;
+    }
+  }
+  const record = {
+    id: prior?.id || newId('m-'),
+    code,
+    type: type.code,
+    company: data.company,
+    discipline: data.discipline,
+    manufacturer: data.manufacturer.trim(),
+    model: data.model.trim(),
+    serial: data.serial.trim(),
+    yearMade: year,
+    hours,
+    site: data.site.trim(),
+    lat,
+    lng,
+    status: data.status,
+    specs: prior?.specs || {},
+    specList,
+    photos: prior?.photos || [],
+    library: prior?.library || [],
+  };
+  if (prior) Object.assign(prior, record);
+  else state.machines.push(record);
+  commit();
+  const outside = lat < 22.13 || lat > 22.58 || lng < 113.82 || lng > 114.45;
+  const notes = [`${code} 已保存`];
+  if (outside) notes.push('座標不在香港常用範圍');
+  if (linkedNote) notes.push(linkedNote);
+  toast(notes.join(' · '));
+  location.hash = `#/machines/${code}`;
+}
+
+function failMachine(data, text) {
+  formCache = data;
+  notice = flag('注意', text);
+  render();
+}
+
+async function removeMachine(id) {
+  const machine = machineById(id);
+  if (!machine) return;
+  if (state.engines.some((item) => item.mountedMachineId === id)) {
+    toast('這台機械仍安裝著引擎，請先拆卸才能刪除');
+    return;
+  }
+  const used =
+    state.repairs.some((item) => item.assetKind !== 'engine' && item.machineId === id) ||
+    state.certificates.some((item) => item.machineId === id) ||
+    state.documents.some((item) => item.machineId === id);
+  if (used) {
+    toast('這台機械仍有維修、證書或文件關聯，不能直接刪除');
+    return;
+  }
+  const ok = await ask('刪除這台機械', `${machine.code} 會從資產名冊移除。`, '確認刪除');
+  if (!ok) return;
+  state.machines = state.machines.filter((item) => item.id !== id);
+  commit();
+  toast('已刪除機械');
+  location.hash = machine.type ? `#/machines/type/${machine.type}` : '#/machines';
+}
+
+function saveType(button) {
+  pullSpecs();
+  const data = readForm('type-form');
+  const priorCode = button.dataset.code || '';
+  const prior = machineTypeByCode(priorCode);
+  const used = prior ? state.machines.some((item) => item.type === prior.code) : false;
+  const code = used ? prior.code : String(data.code || '').trim().toUpperCase();
+  if (!/^[A-Z]{2,4}$/.test(code)) return failNote('代號要用 2 至 4 個英文字母，例如 SC。', data);
+  if (state.machineTypes.some((item) => item.code === code && item.code !== priorCode)) return failNote('這個代號已經用過。', data);
+  const name = String(data.name || '').trim();
+  const short = String(data.short || '').trim();
+  const en = String(data.en || '').trim() || code;
+  if (!name || !short) return failNote('請填寫中文名稱和簡稱。', data);
+  if (short.length > 6) return failNote('簡稱最多 6 個字，錶盤才放得下。', data);
+  const mountsEngine = data.mountsEngine === '1';
+  if (prior?.mountsEngine && !mountsEngine) {
+    const hosts = new Set(state.machines.filter((item) => item.type === prior.code).map((item) => item.id));
+    if (state.engines.some((item) => hosts.has(item.mountedMachineId))) {
+      return failNote('這類機械上仍有引擎，請先拆卸才能關閉安裝。', data);
+    }
+  }
+  const fields = [];
+  for (const row of specRows) {
+    const label = row.label.trim();
+    const unit = row.unit.trim();
+    if (!label && !unit) continue;
+    if (!label) return failNote('請為每一項預設欄位填名稱，或移除空白項。', data);
+    fields.push({ key: row.key || '', label, unit });
+  }
+  let preview = prior?.preview?.dataUrl ? prior.preview : null;
+  if (pendingTypePreview === null) preview = null;
+  else if (pendingTypePreview?.dataUrl) preview = pendingTypePreview;
+  const record = { code, name, en, short, mountsEngine, fields };
+  if (preview?.dataUrl) record.preview = { name: preview.name || '', dataUrl: preview.dataUrl };
+  pendingTypePreview = undefined;
+  if (prior) {
+    const index = state.machineTypes.findIndex((item) => item.code === priorCode);
+    state.machineTypes[index] = record;
+  } else {
+    state.machineTypes.push(record);
+  }
+  commit();
+  toast(`${code} 種類已保存`);
+  location.hash = '#/machines';
+}
+
+function clearTypePreview() {
+  pendingTypePreview = null;
+  const formId = specFormId();
+  if (formId) {
+    pullSpecs();
+    formCache = rememberForm(formId);
+  }
+  notice = '';
+  render();
+}
+
+async function setTypePreview(input) {
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  let dataUrl = '';
+  try {
+    dataUrl = await shrinkImage(file);
+  } catch {
+    toast('這張圖片未能讀取，請換一張再試');
+    return;
+  }
+  const ref = await putMedia(dataUrl, 'type');
+  pendingTypePreview = { name: file.name, dataUrl: ref };
+  const formId = specFormId();
+  if (formId) {
+    pullSpecs();
+    formCache = rememberForm(formId);
+  }
+  notice = '';
+  render();
+}
+
+async function removeType(code) {
+  const type = machineTypeByCode(code);
+  if (!type) return;
+  if (state.machines.some((item) => item.type === code)) {
+    toast('仍有機械使用這個種類，不能刪除');
+    return;
+  }
+  const ok = await ask('刪除這個種類', `${type.code} ${type.name} 會從種類名單移除。`, '確認刪除');
+  if (!ok) return;
+  state.machineTypes = state.machineTypes.filter((item) => item.code !== code);
+  commit();
+  toast('已刪除種類');
+  location.hash = '#/machines';
+}
+
+function saveEngine(button) {
+  pullSpecs();
+  const data = readForm('engine-form');
+  const id = button.dataset.id;
+  const prior = engineById(id);
+  let code = String(data.code || '').trim().toUpperCase();
+  if (!code) code = nextEngineCode();
+  if (!/^EN\d+$/.test(code)) return failNote('編號要用 EN 加號碼，例如 EN04。', data);
+  if (state.engines.some((item) => item.code === code && item.id !== id)) return failNote('這個編號已經用過。', data);
+  for (const key of ['manufacturer', 'model', 'serial']) {
+    if (!String(data[key] || '').trim()) return failNote('廠商、型號和序列號都要填。', data);
+  }
+  const year = Number(data.yearMade);
+  if (!Number.isInteger(year) || year < 1970 || year > 2035) return failNote('請填寫合理的出廠年份。', data);
+  const hours = Number(data.hours);
+  if (!Number.isFinite(hours) || hours < 0) return failNote('請填寫累計運行機鐘。', data);
+  const oilRaw = String(data.oilHours ?? '').trim();
+  const oilHours = oilRaw === '' ? '' : Number(oilRaw);
+  if (oilHours !== '' && (!Number.isFinite(oilHours) || oilHours <= 0)) return failNote('機油更換週期要填正數小時，或留空。', data);
+  const lastServiceRaw = Number(data.lastServiceHours ?? 0);
+  const lastServiceHours = Number.isFinite(lastServiceRaw) && lastServiceRaw >= 0 ? lastServiceRaw : 0;
+
+  const specList = [];
+  for (const row of specRows) {
+    const label = row.label.trim();
+    const value = row.value.trim();
+    const unit = row.unit.trim();
+    if (!label && !value && !unit) continue;
+    if (!label) return failNote('請為每一項規格填名稱，或刪掉空白項。', data);
+    specList.push({ label, value, unit });
+  }
+  const record = {
+    id: prior?.id || newId('e-'),
+    code,
+    manufacturer: data.manufacturer.trim(),
+    model: data.model.trim(),
+    serial: data.serial.trim(),
+    yearMade: year,
+    hours,
+    lastServiceHours,
+    specList,
+    fuel: String(data.fuel || '').trim(),
+    emission: String(data.emission || '').trim(),
+    oilHours: data.oilHours === '' || data.oilHours == null ? '' : oilHours,
+    mountedMachineId: prior?.mountedMachineId || '',
+  };
+  if (prior) Object.assign(prior, record);
+  else state.engines.push(record);
+  commit();
+  toast(`${code} 已保存`);
+  location.hash = `#/engines/${code}`;
+}
+
+async function removeEngine(id) {
+  const engine = engineById(id);
+  if (!engine) return;
+  if (engine.mountedMachineId) {
+    toast('這台引擎仍安裝在機械上，先拆卸才能刪除');
+    return;
+  }
+  if (engineIsRepairing(engine, state.repairs) || state.repairs.some((item) => item.assetKind === 'engine' && item.engineId === id)) {
+    toast('這台引擎仍有維修紀錄，不能刪除');
+    return;
+  }
+  const ok = await ask('刪除這台引擎', `${engine.code} 會從名冊移除。`, '確認刪除');
+  if (!ok) return;
+  state.engines = state.engines.filter((item) => item.id !== id);
+  commit();
+  toast('已刪除引擎');
+  location.hash = '#/engines';
+}
+
+function mountEngine(button) {
+  const engine = engineById(button.dataset.id);
+  const data = readForm('mount-form');
+  const machine = machineById(data.hostId);
+  const type = machineTypeByCode(machine?.type);
+  const check = canMount({
+    engine,
+    machine,
+    type,
+    engines: state.engines,
+    repairing: engineIsRepairing(engine, state.repairs),
+  });
+  if (!check.ok) {
+    toast(check.reason);
+    return;
+  }
+  engine.mountedMachineId = machine.id;
+  state.engineTrail.push(trailRow('install', engine, machine, 0));
+  commit();
+  toast(`${engine.code} 已安裝於 ${machine.code}`);
+  render();
+}
+
+async function unmountEngine(id) {
+  const engine = engineById(id);
+  const machine = machineById(engine?.mountedMachineId);
+  if (!engine || !machine) return;
+  const ok = await ask('拆卸引擎', `${engine.code} 會從 ${machine.code} 拆下，回到庫存待命。`, '確認拆卸');
+  if (!ok) return;
+  engine.mountedMachineId = '';
+  state.engineTrail.push(trailRow('remove', engine, machine, 0));
+  commit();
+  toast(`${engine.code} 已拆卸回庫`);
+  render();
+}
+
+function trailRow(kind, engine, machine, delta) {
+  return {
+    id: newId('et-'),
+    at: trailStamp(),
+    kind,
+    actorId: currentUserId(),
+    engineId: engine.id,
+    engineCode: engine.code,
+    machineId: machine?.id || '',
+    machineCode: machine?.code || '',
+    engineHours: Number(engine.hours) || 0,
+    machineHours: Number(machine?.hours) || 0,
+    delta,
+  };
+}
+
+async function addPhoto(input) {
+  const files = [...(input.files || [])];
+  const machine = machineById(input.dataset.photoFor);
+  input.value = '';
+  if (!files.length || !machine) return;
+  const added = [];
+  let skipped = 0;
+  for (const file of files) {
+    try {
+      const dataUrl = await shrinkImage(file, 1440);
+      const ref = await putMedia(dataUrl, 'ph');
+      added.push({ id: uid('ph-'), name: file.name, dataUrl: ref });
+    } catch {
+      skipped += 1;
+    }
+  }
+  if (!added.length) {
+    toast('圖片未能讀取，請換另一張再試');
+    return;
+  }
+  if (!Array.isArray(machine.photos)) machine.photos = [];
+  machine.photos = machine.photos.concat(added);
+  commit();
+  toast(skipped ? `已存入 IndexedDB ${added.length} 張（${skipped} 張略過）` : `已存入 IndexedDB ${added.length} 張照片`);
+  render();
+}
+
+async function addLibraryPhoto(input) {
+  const files = [...(input.files || [])];
+  const machine = machineById(input.dataset.libraryFor);
+  const form = document.getElementById('library-form');
+  const data = form ? readForm('library-form') : {};
+  input.value = '';
+  if (!files.length || !machine) return;
+  const takenOn = String(data.takenOn || '').trim();
+  const note = String(data.note || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(takenOn)) {
+    toast('請先填寫拍攝日期');
+    return;
+  }
+  if (!note) {
+    toast('請先填寫這批圖片的說明');
+    return;
+  }
+  const added = [];
+  let skipped = 0;
+  for (const file of files) {
+    try {
+      const dataUrl = await shrinkImage(file, 1440);
+      const ref = await putMedia(dataUrl, 'lib');
+      added.push({ id: uid('lib-'), name: file.name, dataUrl: ref, takenOn, note });
+    } catch {
+      skipped += 1;
+    }
+  }
+  if (!added.length) {
+    toast('圖片未能讀取，請換另一張再試');
+    return;
+  }
+  if (!Array.isArray(machine.library)) machine.library = [];
+  machine.library = machine.library.concat(added);
+  commit();
+  toast(skipped ? `已加入圖片庫 ${added.length} 張（${skipped} 張略過）` : `已加入圖片庫 ${added.length} 張`);
+  render();
+}
+
+function stepPhoto(machineId, dir, reopen, source) {
+  const machine = machineById(machineId);
+  if (!machine) return;
+  if (source === 'library') {
+    const photos = libraryOf(machine);
+    const current = photoFocus[`${machineId}:library`];
+    let index = photos.findIndex((item) => item.id === current);
+    if (index < 0) index = 0;
+    const next = index + Number(dir);
+    if (next < 0 || next >= photos.length) return;
+    photoFocus[`${machineId}:library`] = photos[next].id;
+    if (reopen) previewLibrary(machineId, photos[next].id);
+    return;
+  }
+  const photos = machine.photos;
+  if (!photos.length) return;
+  const current = photoFocus[machineId];
+  let index = photos.findIndex((item) => item.id === current);
+  if (index < 0) index = 0;
+  const next = index + Number(dir);
+  if (next < 0 || next >= photos.length) return;
+  photoFocus[machineId] = photos[next].id;
+  render();
+  if (reopen) previewPhoto(machineId, photos[next].id);
+}
+
+function previewPhoto(machineId, photoId) {
+  const machine = machineById(machineId);
+  const photos = machine?.photos || [];
+  const index = photos.findIndex((item) => item.id === photoId);
+  const photo = index >= 0 ? photos[index] : photos[0];
+  if (!photo) return;
+  photoFocus[machineId] = photo.id;
+  const at = photos.findIndex((item) => item.id === photo.id);
+  const step =
+    photos.length > 1
+      ? `
+    <button class="ef-btn small" type="button" data-act="photo-step" data-id="${esc(machine.id)}" data-dir="-1" data-view="1"${at === 0 ? ' disabled' : ''}>上一張</button>
+    <span class="ef-field">${at + 1} / ${photos.length}</span>
+    <button class="ef-btn small" type="button" data-act="photo-step" data-id="${esc(machine.id)}" data-dir="1" data-view="1"${at === photos.length - 1 ? ' disabled' : ''}>下一張</button>`
+      : '';
+  const cover =
+    at === 0
+      ? '<span class="ef-field">主預覽</span>'
+      : `<button class="ef-btn small" type="button" data-act="make-cover" data-id="${esc(machine.id)}" data-photo="${esc(photo.id)}">設為主預覽</button>`;
+  openPreview(
+    photo.name || '預覽圖',
+    photo.dataUrl,
+    'image/jpeg',
+    `${step}${cover}<button class="ef-btn danger small" type="button" data-act="delete-photo" data-id="${esc(machine.id)}" data-photo="${esc(photo.id)}">移除預覽圖</button>`,
+  );
+}
+
+function previewLibrary(machineId, photoId) {
+  const machine = machineById(machineId);
+  const photos = libraryOf(machine);
+  const index = photos.findIndex((item) => item.id === photoId);
+  if (index < 0) return;
+  const photo = photos[index];
+  photoFocus[`${machineId}:library`] = photo.id;
+  const step =
+    photos.length > 1
+      ? `
+    <button class="ef-btn small" type="button" data-act="photo-step" data-source="library" data-id="${esc(machine.id)}" data-dir="-1" data-view="1"${index === 0 ? ' disabled' : ''}>上一張</button>
+    <span class="ef-field">${index + 1} / ${photos.length}</span>
+    <button class="ef-btn small" type="button" data-act="photo-step" data-source="library" data-id="${esc(machine.id)}" data-dir="1" data-view="1"${index === photos.length - 1 ? ' disabled' : ''}>下一張</button>`
+      : '';
+  const when = photo.takenOn ? photo.takenOn.replaceAll('-', '.') : '未記日期';
+  openPreview(
+    photo.note || photo.name || '圖片',
+    photo.dataUrl,
+    'image/jpeg',
+    `<span class="ef-field">${esc(when)}</span>${step}<button class="ef-btn danger small" type="button" data-act="delete-library" data-id="${esc(machine.id)}" data-photo="${esc(photo.id)}">從圖片庫移除</button>`,
+  );
+}
+
+function libraryOf(machine) {
+  return (machine?.library || [])
+    .slice()
+    .sort((a, b) => String(b.takenOn).localeCompare(String(a.takenOn)) || String(b.id).localeCompare(String(a.id)));
+}
+
+function makeCover(machineId, photoId) {
+  const machine = machineById(machineId);
+  const photos = machine?.photos || [];
+  const index = photos.findIndex((item) => item.id === photoId);
+  if (index <= 0) return;
+  const [photo] = photos.splice(index, 1);
+  photos.unshift(photo);
+  commit();
+  toast('已設為主預覽');
+  render();
+  const dialog = document.getElementById('preview');
+  if (dialog?.open) previewPhoto(machineId, photo.id);
+}
+
+function removePhoto(machineId, photoId) {
+  const machine = machineById(machineId);
+  if (!machine) return;
+  machine.photos = machine.photos.filter((item) => item.id !== photoId);
+  delete photoFocus[machineId];
+  commit();
+  toast('已移除預覽圖');
+  render();
+  const dialog = document.getElementById('preview');
+  if (dialog?.open) closeDialog(dialog);
+}
+
+function removeLibraryPhoto(machineId, photoId) {
+  const machine = machineById(machineId);
+  if (!machine) return;
+  const photos = libraryOf(machine);
+  const index = photos.findIndex((item) => item.id === photoId);
+  machine.library = (machine.library || []).filter((item) => item.id !== photoId);
+  commit();
+  toast('已從圖片庫移除');
+  render();
+  const dialog = document.getElementById('preview');
+  const next = libraryOf(machine)[Math.min(Math.max(index, 0), libraryOf(machine).length - 1)];
+  if (dialog?.open && next) previewLibrary(machine.id, next.id);
+  else if (dialog?.open) closeDialog(dialog);
+}
+
+function savePerson(id) {
+  const data = readForm('person-form');
+  formCache = data;
+  const name = String(data.name || '').trim();
+  const title = String(data.title || '').trim();
+  if (!name || !title) return failNote('請填寫姓名和職位。');
+  if (!ROLES.some((item) => item.code === data.role)) return failNote('請選擇崗位。');
+  if (data.reportsTo === id) return failNote('不能把自己設為上司。');
+  const otherRoots = state.people.filter((person) => !person.reportsTo && person.id !== id);
+  if (!data.reportsTo && otherRoots.length) return failNote('請選擇上司。部門只保留一位最高負責人。');
+  const record = {
+    id: id || newId('p-'),
+    name,
+    title,
+    role: data.role,
+    reportsTo: data.reportsTo,
+    company: COMPANIES.includes(data.company) ? data.company : '',
+    phone: String(data.phone || '').trim(),
+  };
+  const prior = personById(id);
+  if (prior) Object.assign(prior, record);
+  else state.people.push(record);
+  commit();
+  toast(`${name} 資料已保存`);
+  location.hash = `#/users?person=${record.id}`;
+}
+
+function failNote(text, data) {
+  if (data) formCache = data;
+  notice = flag('注意', text);
+  render();
+}
+
+async function removePerson(id) {
+  const person = personById(id);
+  if (!person) return;
+  if (descendants(id).size) {
+    toast('請先把下屬改派給其他主管');
+    return;
+  }
+  const used = state.repairs.some((repair) => repair.sessions.some((session) => staffIdsOf(session).includes(id)));
+  if (used) {
+    toast('這位人員仍有維修出勤紀錄，不能刪除');
+    return;
+  }
+  const ok = await ask('刪除這位人員', `${person.name} 會從部門編制移除。`, '確認刪除');
+  if (!ok) return;
+  state.people = state.people.filter((item) => item.id !== id);
+  if (currentUserId() === id) setCurrentUser(state.people[0]?.id || '');
+  commit();
+  toast('已刪除人員');
+  location.hash = '#/users';
+}
+
+async function saveCert(button) {
+  const data = readForm('cert-form');
+  const meta = CERT_FORMS.find((item) => item.code === data.form);
+  if (!meta) return failCert(data, '請選擇證書表格類型。');
+  if (!machineById(data.machineId)) return failCert(data, '請選擇所屬機械。');
+  if (!data.number.trim()) return failCert(data, '請填寫證書編號。');
+  if (!data.issuedOn) return failCert(data, '請填寫簽發日期。');
+  const lead = Number(data.leadDays);
+  if (!Number.isFinite(lead) || lead < 0 || lead > 365) return failCert(data, '提前提醒日數請填 0 至 365。');
+  const id = button.dataset.id;
+  const prior = state.certificates.find((item) => item.id === id);
+  let href = prior?.href || '';
+  let mime = prior?.mime || '';
+  const file = document.querySelector('#cert-form input[type="file"]')?.files?.[0];
+  if (file) {
+    const stored = await storeFile(file, 'cert');
+    if (!stored) return failCert(data, '檔案太大或未能讀取。請使用 6 MB 以內的圖片或 PDF。');
+    href = stored.href;
+    mime = stored.mime;
+  }
+  button.setAttribute('aria-busy', 'true');
+  const record = {
+    id: prior?.id || newId('c-'),
+    machineId: data.machineId,
+    form: meta.code,
+    number: data.number.trim(),
+    issuedOn: data.issuedOn,
+    expiresOn: data.expiresOn || '',
+    leadDays: lead,
+    href,
+    mime,
+  };
+  if (prior) Object.assign(prior, record);
+  else state.certificates.push(record);
+  commit();
+  toast('證書已保存');
+  location.hash = '#/papers';
+}
+
+function failCert(data, text) {
+  formCache = data;
+  notice = flag('注意', text);
+  render();
+}
+
+async function removeCert(id) {
+  const cert = state.certificates.find((item) => item.id === id);
+  if (!cert) return;
+  const ok = await ask('刪除這份證書', `${cert.number} 會從名冊移除。`, '確認刪除');
+  if (!ok) return;
+  state.certificates = state.certificates.filter((item) => item.id !== id);
+  commit();
+  toast('已刪除證書');
+  location.hash = '#/papers';
+}
+
+async function saveDoc(button) {
+  const data = readForm('doc-form');
+  if (!data.title.trim()) return failDoc(data, '請填寫文件標題。');
+  if (!DOC_KINDS.some((item) => item.code === data.kind)) return failDoc(data, '請選擇文件類別。');
+  const id = button.dataset.id;
+  const prior = state.documents.find((item) => item.id === id);
+  let href = prior?.href || '';
+  let mime = prior?.mime || '';
+  const file = document.querySelector('#doc-form input[type="file"]')?.files?.[0];
+  if (file) {
+    const stored = await storeFile(file, 'doc');
+    if (!stored) return failDoc(data, '檔案太大或未能讀取。請使用 6 MB 以內的圖片或 PDF。');
+    href = stored.href;
+    mime = stored.mime;
+  }
+  if (!href) return failDoc(data, '請選擇要上傳的檔案。');
+  button.setAttribute('aria-busy', 'true');
+  const record = {
+    id: prior?.id || newId('d-'),
+    machineId: data.machineId,
+    kind: data.kind,
+    title: data.title.trim(),
+    href,
+    mime,
+  };
+  if (prior) Object.assign(prior, record);
+  else state.documents.push(record);
+  commit();
+  toast('技術文件已保存');
+  location.hash = '#/papers/docs';
+}
+
+function failDoc(data, text) {
+  formCache = data;
+  notice = flag('注意', text);
+  render();
+}
+
+async function removeDoc(id) {
+  const doc = state.documents.find((item) => item.id === id);
+  if (!doc) return;
+  const ok = await ask('刪除這份文件', `${doc.title} 會從名冊移除。`, '確認刪除');
+  if (!ok) return;
+  state.documents = state.documents.filter((item) => item.id !== id);
+  commit();
+  toast('已刪除文件');
+  location.hash = '#/papers/docs';
+}
+
+function previewDoc(source, id) {
+  const item =
+    source === 'cert'
+      ? state.certificates.find((cert) => cert.id === id)
+      : state.documents.find((doc) => doc.id === id);
+  if (!item?.href) {
+    toast('這份紀錄尚未上傳可預覽的檔案');
+    return;
+  }
+  const title = item.title || item.number;
+  openPreview(title, item.href, item.mime);
+}
+
+function openPreview(title, href, mime, extra = '') {
+  const src = safeSrc(href);
+  if (!src) {
+    toast('這個檔案暫時無法預覽');
+    return;
+  }
+  const pdf = mime === 'application/pdf' || src.startsWith('data:application/pdf');
+  const dialog = document.getElementById('preview');
+  dialog.innerHTML = `<div class="ef-panel">
+    <p class="ef-eyebrow slash">AIC Document Viewer</p>
+    <h2>${esc(title)}</h2>
+    ${pdf ? `<iframe src="${src}" title="${esc(title)}"></iframe>` : `<img src="${src}" alt="${esc(title)}">`}
+    <p class="ef-actions">${extra}<button class="ef-btn go" type="button" data-close>關閉預覽</button></p></div>`;
+  if (!dialog.open) dialog.showModal();
+}
+
+async function storeFile(file, hint = 'file') {
+  if (file.size > 6 * 1024 * 1024) return null;
+  try {
+    if (file.type.startsWith('image/') && file.type !== 'image/svg+xml') {
+      const dataUrl = await shrinkImage(file, 1600);
+      const href = await putMedia(dataUrl, hint);
+      return { href, mime: 'image/jpeg' };
+    }
+    const dataUrl = await readDataUrl(file);
+    const href = await putMedia(String(dataUrl), hint);
+    return { href, mime: file.type || 'application/octet-stream' };
+  } catch {
+    return null;
+  }
+}
+
+function shrinkImage(file, max = 1280) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      const scale = Math.min(1, max / Math.max(image.width, image.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(image.width * scale));
+      canvas.height = Math.max(1, Math.round(image.height * scale));
+      canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      resolve(canvas.toDataURL('image/jpeg', 0.8));
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('image'));
+    };
+    image.src = url;
+  });
+}
+
+function readDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+function readForm(id) {
+  const form = document.getElementById(id);
+  return form ? Object.fromEntries(new FormData(form).entries()) : {};
+}
+
+function rememberForm(id) {
+  const data = readForm(id);
+  if (id === 'type-form') data.mountsEngine = document.querySelector('#type-form [name="mountsEngine"]')?.checked ? '1' : '';
+  return data;
+}
+
+function flag(name, text) {
+  return `<p class="ef-notice" data-flag="${esc(name)}">${esc(text)}</p>`;
+}
+
+function openSheet(html) {
+  const dialog = document.getElementById('sheet');
+  dialog.innerHTML = html;
+  if (!dialog.open) dialog.showModal();
+}
+
+function openMore() {
+  openSheet(`<div class="body"><div class="grab"></div>
+    <header><span class="ef-pair"><span class="ef-eyebrow slash">AIC Menu</span><span>戰術選單</span></span></header>
+    <button class="ef-act" type="button" data-go="#/fleet"><span>設備總覽</span></button>
+    <button class="ef-act" type="button" data-go="#/engines"><span>動力引擎</span></button>
+    <button class="ef-act" type="button" data-go="#/hours"><span>機鐘打卡</span></button>
+    <button class="ef-act" type="button" data-go="#/papers"><span>證書及圖紙</span></button>
+    <button class="ef-act" type="button" data-go="#/dept"><span>部門組織圖</span></button>
+    <button class="ef-act" type="button" data-go="#/users"><span>人員管理</span></button>
+    <button class="ef-act" type="button" data-act="open-vault"><span>數據備份與報表中心</span></button>
+    <button class="ef-act" type="button" data-act="theme"><span>切換深淺主題</span></button>
+    <button class="ef-act" type="button" data-close><span>關閉</span></button>
+  </div>`);
+}
+
+function ask(title, text, confirm) {
+  const dialog = document.getElementById('ask');
+  dialog.innerHTML = `<div class="ef-panel"><h2>${esc(title)}</h2><p>${esc(text)}</p>
+    <p class="ef-actions"><button class="ef-btn danger" type="button" data-close="ok">${esc(confirm)}</button>
+    <button class="ef-btn" type="button" data-close>取消</button></p></div>`;
+  return new Promise((resolve) => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'ok'), { once: true });
+    if (!dialog.open) dialog.showModal();
+  });
+}
+
+async function resetAll() {
+  const vault = document.getElementById('ask');
+  if (vault?.open) closeDialog(vault);
+  const ok = await ask('恢復示例資料', '這部瀏覽器上新增或修改的機械、維修、機鐘、證書、照片與人員會被清除並還原為預設示例。建議先匯出 JSON 備份。', '清除並恢復示例');
+  if (!ok) return;
+  await clearMediaVault();
+  resetData();
+  Object.assign(state, getState());
+  toast('已恢復示例資料');
+  location.hash = '#/';
+  render();
+}
+
+function flipTheme(event, actor) {
+  const html = document.documentElement;
+  const isDark = () =>
+    html.dataset.theme === 'dark' || (!html.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
+  const apply = () => {
+    capture();
+    html.dataset.theme = isDark() ? 'light' : 'dark';
+    try {
+      localStorage.setItem('theme', html.dataset.theme);
+    } catch {}
+    const dialog = document.getElementById('sheet');
+    if (dialog?.open) closeDialog(dialog);
+    render();
+  };
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (reduced || !document.startViewTransition || !actor?.getBoundingClientRect) {
+    apply();
+    return;
+  }
+  const box = actor.getBoundingClientRect();
+  const x = event.clientX || box.left + box.width / 2;
+  const y = event.clientY || box.top + box.height / 2;
+  const radius = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+  html.classList.add('ef-theming');
+  const transition = document.startViewTransition(apply);
+  transition.ready
+    .then(() => {
+      html.animate(
+        { clipPath: [`circle(0 at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
+        {
+          duration: Math.max(240, Math.min(580, radius / 3)),
+          easing: 'cubic-bezier(0.7, 0, 0.2, 1)',
+          pseudoElement: '::view-transition-new(root)',
+        },
+      );
+    })
+    .catch(() => {});
+  transition.finished.finally(() => html.classList.remove('ef-theming'));
+}
+
+function enableNotify() {
+  if (!('Notification' in window)) {
+    toast('這部瀏覽器不支援系統通知，提醒仍會保留在頂部');
+    return;
+  }
+  Notification.requestPermission().then((permission) => {
+    if (permission !== 'granted') {
+      toast('未授權系統通知，提醒仍會保留在頂部');
+      return;
+    }
+    state.settings.notified[currentUserId()] = '';
+    commit();
+    toast('已開啟桌面到期推播');
+    pushNotify();
+    render();
+  });
+}
+
+function pushNotify() {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  const user = personById(currentUserId());
+  if (!user || (user.role !== 'logistics' && user.role !== 'manager')) return;
+  const due = dueCertificates(state);
+  if (!due.length) return;
+  const day = today();
+  if (state.settings.notified?.[user.id] === day) return;
+  state.settings.notified[user.id] = day;
+  commit();
+  const note = new Notification('機械部管理系統 // AIC ALERT', { body: `現有 ${due.length} 份證書需要安排續期` });
+  note.onclick = () => {
+    location.hash = '#/papers';
+    window.focus();
+  };
+}
