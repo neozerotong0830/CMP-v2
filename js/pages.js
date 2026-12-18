@@ -2264,63 +2264,193 @@ function renderRepair(state, repair) {
   if (!repair) return missingRecord('維修', '#/repairs');
   const subject = repairSubject(state, repair);
   const totals = repairTotals(repair);
+  const targetMachine = repair.assetKind !== 'engine' && repair.machineId ? machineById(repair.machineId) : null;
+  const targetEngine = repair.assetKind === 'engine' && repair.engineId ? engineById(repair.engineId) : null;
+  const isOpen = repair.status === 'open';
+
+  // Aggregate unique crew & all parts across sessions
+  const allCrewIds = new Set();
+  const allParts = [];
+  for (const s of repair.sessions || []) {
+    for (const sid of staffIdsOf(s)) allCrewIds.add(sid);
+    for (const pt of s.parts || []) {
+      if (pt?.name) allParts.push({ ...pt, date: s.date });
+    }
+  }
+  const crewNames = [...allCrewIds].map((id) => personById(id)?.name).filter(Boolean);
+  const regShare = totals.total > 0 ? Math.round((totals.regular / totals.total) * 100) : 100;
+  const otShare = Math.max(0, 100 - regShare);
+  const latestLoc = repair.sessions?.at(-1)?.location || targetMachine?.site || '—';
+
+  // Related work orders on the same machine/engine
+  const related = (state.repairs || [])
+    .filter(
+      (r) =>
+        r.id !== repair.id &&
+        r.status !== 'draft' &&
+        ((repair.machineId && r.machineId === repair.machineId) ||
+          (repair.engineId && r.engineId === repair.engineId)),
+    )
+    .sort((a, b) => latestDate(b).localeCompare(latestDate(a)))
+    .slice(0, 4);
+
   const sessions = repair.sessions
     .map((session, index) => {
       const part = splitShift(session.start, session.end);
       const names = staffIdsOf(session).map((id) => personById(id)?.name).filter(Boolean);
-      const parts = session.parts.length
-        ? session.parts.map((item) => `${esc(item.name)} × ${esc(item.qty || '1')}${item.partNo ? `（${esc(item.partNo)}）` : ''}`).join('、')
-        : '沒有更換零件';
-      return `<section class="session">
-      <p class="ef-eyebrow slash">Session ${String(index + 1).padStart(2, '0')}</p>
-      <h2>第 ${index + 1} 次出勤紀錄</h2>
-      <ul class="ef-facts">
-        <li class="ef-field">${esc(fmtDate(session.date))}</li>
-        <li class="ef-field">${esc(session.start)}–${esc(session.end)}</li>
-        <li class="ef-field">${esc(names.join('、') || '—')}</li>
-        <li class="ef-field">${esc(session.location)}</li>
-      </ul>
-      <p><span class="ef-state">${esc(session.type)}</span></p>
-      <ul class="ef-ledger">
-        <li><span>正班時數</span><span class="ef-field">${esc(fmtMinutes(part?.regularMin || 0))}</span></li>
-        <li><span>加班時數</span><span class="ef-field${part?.otMin ? ' warn' : ''}">${esc(fmtMinutes(part?.otMin || 0))}</span></li>
-        <li><span>故障原因</span><span>${esc(session.fault || '沒有填寫')}</span></li>
-        <li><span>維修過程</span><span>${esc(session.process)}</span></li>
-        <li><span>更換零件</span><span>${parts}</span></li>
-      </ul>
-      ${repair.status === 'open' ? `<p class="ef-actions" style="margin-top:0.75rem"><a class="ef-btn small" href="#/repairs/${esc(repair.number)}/edit/${encodeURIComponent(session.id)}">修改這次紀錄</a></p>` : ''}
-    </section>`;
+      const partsHtml = session.parts?.length
+        ? `<div class="wo-parts-chips">${session.parts
+            .map(
+              (item) =>
+                `<span class="wo-part-chip"><strong>${esc(item.name)}</strong> × ${esc(item.qty || '1')}${item.partNo ? ` <small>${esc(item.partNo)}</small>` : ''}</span>`,
+            )
+            .join('')}</div>`
+        : '<span class="wo-muted">沒有更換零件</span>';
+      return `<section class="wo-session-card ef-panel hud-corner">
+        <header class="wo-session-head">
+          <div class="wo-session-head-left">
+            <span class="ef-tag is-current">SESSION ${String(index + 1).padStart(2, '0')}</span>
+            <h3>第 ${index + 1} 次出勤紀錄</h3>
+            <span class="wo-type-pill">${esc(session.type)}</span>
+          </div>
+          <div class="wo-session-head-right">
+            <span class="ef-field">${esc(fmtDate(session.date))} · ${esc(session.start)}–${esc(session.end)}</span>
+            ${isOpen ? `<a class="ef-btn small" href="#/repairs/${esc(repair.number)}/edit/${encodeURIComponent(session.id)}">修改這次紀錄</a>` : ''}
+          </div>
+        </header>
+
+        <div class="wo-session-meta">
+          <div class="wo-meta-item"><span>修理人員</span><strong>${esc(names.join('、') || '—')}</strong></div>
+          <div class="wo-meta-item"><span>作業地點</span><strong>${esc(session.location || '—')}</strong></div>
+          <div class="wo-meta-item"><span>正班時數</span><strong>${esc(fmtMinutes(part?.regularMin || 0))}</strong></div>
+          <div class="wo-meta-item"><span>加班時數</span><strong class="${part?.otMin ? 'wo-ot-val' : ''}">${esc(fmtMinutes(part?.otMin || 0))}</strong></div>
+        </div>
+
+        <div class="wo-session-notes">
+          <div class="wo-note-box">
+            <span class="ef-eyebrow">FAULT // 故障原因</span>
+            <p>${esc(session.fault || '沒有填寫（例行保養／檢查）')}</p>
+          </div>
+          <div class="wo-note-box">
+            <span class="ef-eyebrow">PROCESS // 維修過程</span>
+            <p>${esc(session.process || '—')}</p>
+          </div>
+        </div>
+
+        <div class="wo-session-parts">
+          <span class="ef-eyebrow">PARTS // 更換零件</span>
+          ${partsHtml}
+        </div>
+      </section>`;
     })
     .join('');
-  const openActions =
-    repair.status === 'open'
-      ? `<a class="ef-btn go" href="#/repairs/${esc(repair.number)}/session">+ 續做下一次</a>
-       <button class="ef-btn" type="button" data-act="complete-repair" data-id="${esc(repair.id)}">標為完成結案</button>`
-      : '';
-  return `<article class="ef-spread"><div class="ef-sheet">
-      <p class="ef-crumb"><a href="#/repairs">維修工單</a><span>${esc(repair.number)}</span></p>
-      <p><span class="ef-tag is-current">${esc(repair.number)}</span></p>
-      <ul class="ef-facts">
-        <li class="ef-field">${esc(fmtDate(repair.openedOn))} 開立</li>
-        <li class="ef-field">共 ${repair.sessions.length} 次出勤</li>
-        <li class="ef-field">累計 ${esc(fmtMinutes(totals.total))}</li>
-      </ul>
-      <h1 tabindex="-1">${esc(subject.code)} ${esc(subject.name)}</h1>
-      <div class="ef-tri" aria-hidden="true"><i></i><i></i><i></i></div>
-      <p><span class="ef-state ${repair.status === 'open' ? 'is-alert' : ''}">${repair.status === 'open' ? '進行中' : '已完成'}</span></p>
-      <ul class="ef-ledger">
-        <li><span>正班合計</span><span class="ef-field">${esc(fmtMinutes(totals.regular))}</span></li>
-        <li><span>加班合計</span><span class="ef-field${totals.ot ? ' warn' : ''}">${esc(fmtMinutes(totals.ot))}</span></li>
-      </ul>
-      ${sessions || '<p class="ef-empty">這項維修還沒有任何一次紀錄。</p>'}
+
+  const openActions = isOpen
+    ? `<a class="ef-btn go small" href="#/repairs/${esc(repair.number)}/session">+ 續做下一次</a>
+       <button class="ef-btn small" type="button" data-act="complete-repair" data-id="${esc(repair.id)}">標為完成結案</button>`
+    : '';
+
+  const assetRows = targetMachine
+    ? `<li><span>設備編號</span><strong class="ef-field">${esc(targetMachine.code)}</strong></li>
+       <li><span>廠牌型號</span><span>${esc(targetMachine.manufacturer)} ${esc(targetMachine.model)}</span></li>
+       <li><span>所屬公司</span><span>${esc(targetMachine.company)}</span></li>
+       <li><span>目前狀態</span><span class="ef-state ${targetMachine.status === '運作中' ? 'is-ok' : targetMachine.status === '停用' ? 'is-danger' : 'is-alert'}">${esc(targetMachine.status)}</span></li>
+       <li><span>所在地盤</span><span>${esc(targetMachine.site || '—')}</span></li>
+       <li><span>累計機鐘</span><strong class="ef-field">${num(targetMachine.hours)} 小時</strong></li>`
+    : targetEngine
+      ? `<li><span>引擎編號</span><strong class="ef-field">${esc(targetEngine.code)}</strong></li>
+         <li><span>廠牌型號</span><span>${esc(targetEngine.manufacturer)} ${esc(targetEngine.model)}</span></li>
+         <li><span>累計機鐘</span><strong class="ef-field">${num(targetEngine.hours)} 小時</strong></li>
+         <li><span>燃料／排放</span><span>${esc(targetEngine.fuel || '柴油')} · ${esc(targetEngine.emission || '—')}</span></li>`
+      : `<li><span>目標設備</span><span>${esc(subject.code)} ${esc(subject.name)}</span></li>`;
+
+  const partsManifestHtml = allParts.length
+    ? `<ul class="ef-ledger">${allParts
+        .map(
+          (p) =>
+            `<li><span>${esc(p.name)}${p.partNo ? ` <small class="wo-muted">(${esc(p.partNo)})</small>` : ''}</span><span class="ef-field">× ${esc(p.qty || '1')}</span></li>`,
+        )
+        .join('')}</ul>`
+    : '<p class="ef-empty" style="margin:0.4rem 0 0">本工單尚未記錄任何更換零件。</p>';
+
+  const relatedHtml = related.length
+    ? `<ul class="ef-records" style="margin-top:0.5rem">${related
+        .map(
+          (r) => `<li><a class="ef-record" href="#/repairs/${esc(r.number)}">
+            <span class="ef-tag${r.status === 'open' ? ' is-current' : ''}">${esc(r.number)}</span>
+            <span class="ef-field">${esc(fmtDate(latestDate(r)))}</span>
+            <span class="name">${esc(r.sessions?.at(-1)?.type || '維修')}</span>
+            <span class="ef-field">${r.status === 'open' ? '進行中' : '已完成'}</span>
+          </a></li>`,
+        )
+        .join('')}</ul>`
+    : '<p class="ef-empty" style="margin:0.4rem 0 0">此設備目前沒有其他維修工單。</p>';
+
+  return `<article class="wo-page">
+    <header class="wo-banner ef-panel hud-corner">
+      <div class="wo-banner-top">
+        <div class="wo-banner-left">
+          <p class="ef-crumb" style="margin:0 0 0.35rem"><a href="#/repairs">維修工單</a><span>${esc(repair.number)}</span></p>
+          <div class="wo-title-row">
+            <span class="ef-tag is-current">${esc(repair.number)}</span>
+            <h1 tabindex="-1">${esc(subject.code)} ${esc(subject.name)}</h1>
+            <span class="ef-state ${isOpen ? 'is-alert' : 'is-ok'}">${isOpen ? '進行中' : '已完成'}</span>
+          </div>
+          <p class="wo-banner-sub">
+            ${esc(fmtDate(repair.openedOn))} 開立${repair.closedOn ? ` · ${esc(fmtDate(repair.closedOn))} 結案` : ''} · ${esc(latestLoc)} · 共 ${repair.sessions.length} 次出勤 · 累計 ${esc(fmtMinutes(totals.total))}
+          </p>
+        </div>
+        <div class="wo-banner-actions">
+          ${openActions}
+          <a class="ef-btn small" href="${subject.href}">開啟設備檔案 →</a>
+          <button class="ef-btn small danger" type="button" data-act="delete-repair" data-id="${esc(repair.id)}">刪除工單</button>
+        </div>
+      </div>
+    </header>
+
+    <div class="wo-grid">
+      <div class="wo-main">
+        <div class="wo-section-title">
+          <span class="ef-eyebrow slash">Service Sessions // 出勤與檢修紀錄 (${repair.sessions.length})</span>
+        </div>
+        ${sessions || '<section class="ef-panel"><p class="ef-empty">這項維修還沒有任何一次紀錄。</p></section>'}
+      </div>
+
+      <aside class="wo-side">
+        <section class="ef-panel hud-corner wo-side-card">
+          <h2><span class="ef-pair"><span class="ef-eyebrow slash">Labor Telemetry</span><span>工時與參與人力</span></span></h2>
+          <div class="wo-kpi-3">
+            <div class="wo-kpi-box"><span>累計總工時</span><strong>${esc(fmtMinutes(totals.total))}</strong></div>
+            <div class="wo-kpi-box"><span>正班合計</span><strong>${esc(fmtMinutes(totals.regular))}</strong></div>
+            <div class="wo-kpi-box${totals.ot ? ' is-ot' : ''}"><span>加班合計</span><strong>${esc(fmtMinutes(totals.ot))}</strong></div>
+          </div>
+          <div class="wo-shift-bar" aria-hidden="true">
+            <i class="is-reg" style="width:${regShare}%"></i>
+            <i class="is-ot" style="width:${otShare}%"></i>
+          </div>
+          <div class="wo-crew-row">
+            <span class="ef-eyebrow">參與人員 (${crewNames.length})</span>
+            <div class="wo-crew-pills">${crewNames.length ? crewNames.map((n) => `<span class="ef-tag">${esc(n)}</span>`).join('') : '<span class="wo-muted">—</span>'}</div>
+          </div>
+        </section>
+
+        <section class="ef-panel hud-corner wo-side-card">
+          <h2><span class="ef-pair"><span class="ef-eyebrow slash">Target Asset</span><span>目標設備檔案</span></span> <a href="${subject.href}">詳情 →</a></h2>
+          <ul class="ef-ledger">${assetRows}</ul>
+        </section>
+
+        <section class="ef-panel hud-corner wo-side-card">
+          <h2><span class="ef-pair"><span class="ef-eyebrow slash">Parts Manifest</span><span>更換零件彙整 (${allParts.length})</span></span></h2>
+          ${partsManifestHtml}
+        </section>
+
+        <section class="ef-panel hud-corner wo-side-card">
+          <h2><span class="ef-pair"><span class="ef-eyebrow slash">Related Orders</span><span>同設備其他工單</span></span></h2>
+          ${relatedHtml}
+        </section>
+      </aside>
     </div>
-    <aside class="ef-margin">
-      <p class="ef-actions">
-        ${openActions}
-        <a class="ef-btn" href="${subject.href}">開啟設備檔案</a>
-        <button class="ef-btn danger" type="button" data-act="delete-repair" data-id="${esc(repair.id)}">刪除此工單</button>
-      </p>
-    </aside></article>`;
+  </article>`;
 }
 
 function renderRepairForm(state, extras) {
