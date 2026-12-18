@@ -83,7 +83,7 @@ export function groupMachinesBySite(state, machines) {
     g.latSum += Number(m.lat) || 0;
     g.lngSum += Number(m.lng) || 0;
     if (m.status === '維修中') g.repairing += 1;
-    if (m.status === '在場') g.active += 1;
+    if (m.status === '運作中') g.active += 1;
     if (machineNeedsLook(state, m)) g.alerts += 1;
   }
 
@@ -100,12 +100,10 @@ export function groupMachinesBySite(state, machines) {
 }
 
 /**
- * Arranges N machines at a site in zoom-adaptive concentric rings so even 15–25
- * co-located machines never overlap when expanded.
+ * Arranges N machines at a site in pixel-exact elliptical rings using Leaflet's
+ * projection so 64x26px machine pins NEVER overlap at any zoom level.
  */
 function buildConcentricOffsets(siteGroups, zoom) {
-  const scale = Math.pow(2, Math.max(-2, Math.min(4, 15 - zoom)));
-  const baseDeg = 0.0017 * scale;
   const placements = [];
 
   for (const site of siteGroups) {
@@ -123,20 +121,34 @@ function buildConcentricOffsets(siteGroups, zoom) {
       continue;
     }
 
+    const centerPt = map ? map.project([site.lat, site.lng], zoom) : null;
     let index = 0;
     let ring = 1;
     while (index < site.machines.length) {
-      const capacity = ring === 1 ? Math.min(8, site.machines.length) : ring * 7;
+      const capacity = ring === 1 ? Math.min(6, site.machines.length) : ring === 2 ? 12 : ring * 6;
       const slice = site.machines.slice(index, index + capacity);
-      const rLat = baseDeg * ring;
-      const rLng = baseDeg * 1.12 * ring;
+      const rxPx = 92 + (ring - 1) * 76;
+      const ryPx = 56 + (ring - 1) * 46;
+      const phaseOffset = ring % 2 === 0 ? Math.PI / slice.length : 0;
+
       slice.forEach((m, i) => {
-        const angle = (2 * Math.PI * i) / slice.length - Math.PI / 2;
+        const angle = (2 * Math.PI * i) / slice.length - Math.PI / 2 + phaseOffset;
+        let lat = site.lat;
+        let lng = site.lng;
+        if (centerPt && window.L) {
+          const targetPt = window.L.point(
+            centerPt.x + rxPx * Math.cos(angle),
+            centerPt.y + ryPx * Math.sin(angle),
+          );
+          const ll = map.unproject(targetPt, zoom);
+          lat = ll.lat;
+          lng = ll.lng;
+        }
         placements.push({
           machine: m,
           site,
-          lat: site.lat + rLat * Math.sin(angle),
-          lng: site.lng + rLng * Math.cos(angle),
+          lat,
+          lng,
           originLat: site.lat,
           originLng: site.lng,
           ringed: true,
@@ -282,7 +294,11 @@ function redrawMarkers(fit = false) {
           iconSize: [76, 22],
           iconAnchor: [38, 11],
         });
-        const hub = window.L.marker([site.lat, site.lng], { icon: hubIcon, interactive: true }).addTo(markerLayer);
+        const hub = window.L.marker([site.lat, site.lng], {
+          icon: hubIcon,
+          interactive: true,
+          zIndexOffset: 200,
+        }).addTo(markerLayer);
         hub.on('click', () => focusSite(site.name, false));
       }
     }
@@ -296,7 +312,7 @@ function redrawMarkers(fit = false) {
             [originLat, originLng],
             [lat, lng],
           ],
-          { color: '#fffa00', weight: 1.2, opacity: 0.55, dashArray: '3 4' },
+          { color: '#161616', weight: 1.4, opacity: 0.45, dashArray: '4 4' },
         ).addTo(markerLayer);
       }
       const look = machineNeedsLook(state, machine);
@@ -310,6 +326,7 @@ function redrawMarkers(fit = false) {
       const marker = window.L.marker([lat, lng], {
         icon,
         keyboard: true,
+        zIndexOffset: current ? 500 : look ? 300 : 100,
         title: `${machine.code} · ${machine.site} (${machine.status})`,
       }).addTo(markerLayer);
       marker.on('click', () => focusMachine(machine.code));

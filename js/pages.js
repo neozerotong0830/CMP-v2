@@ -42,29 +42,48 @@ function typeOf(code, state = getState()) {
   return (state?.machineTypes || []).find((item) => item.code === code) || null;
 }
 
-export function fleetDial(state) {
+export function fleetDial(state, company = '') {
   const types = state.machineTypes?.length ? state.machineTypes : [{ code: '—', short: '—', name: '沒有種類' }];
-  const sections = types.map((type) => {
-    const rows = state.machines.filter((item) => item.type === type.code);
-    return {
-      zh: type.short,
-      en: type.code,
-      href: `#/machines/type/${type.code}`,
-      big: rows.length,
-      unit: '台',
-      sub: type.name,
-      alert: rows.some((item) => item.status === '維修中'),
-    };
-  });
-  const repairing = state.machines.filter((item) => item.status === '維修中').length;
-  const due = dueCertificates(state).length;
+  const scopedMachines = company
+    ? state.machines.filter((item) => item.company === company)
+    : state.machines;
+  const scopedIds = new Set(scopedMachines.map((m) => m.id));
+  const tail = company ? `?company=${encodeURIComponent(company)}` : '';
+  const sections = types
+    .map((type) => {
+      const rows = scopedMachines.filter((item) => item.type === type.code);
+      return {
+        zh: type.short,
+        en: type.code,
+        href: `#/machines/type/${type.code}${tail}`,
+        big: rows.length,
+        unit: '台',
+        sub: type.name,
+        alert: rows.some((item) => item.status === '維修中'),
+      };
+    })
+    .filter((sec) => !company || sec.big > 0)
+    .sort((a, b) => b.big - a.big)
+    .slice(0, 12);
+  const repairing = scopedMachines.filter((item) => item.status === '維修中').length;
+  const scopedCerts = company
+    ? (state.certificates || []).filter((c) => scopedIds.has(c.machineId))
+    : state.certificates || [];
+  const due = dueCertificates(state).filter(({ cert }) => !company || scopedIds.has(cert.machineId)).length;
   return {
-    idle: { label: '在冊機械', big: state.machines.length, unit: '台', sub: `TELEMETRY · ${fmtDate(today())}` },
+    idle: {
+      label: company ? `${company} · 在冊機械` : '全機隊在冊',
+      big: scopedMachines.length,
+      unit: '台',
+      sub: `TELEMETRY · ${fmtDate(today())}`,
+    },
     gauges: [
-      { label: '維修中', share: state.machines.length ? repairing / state.machines.length : 0 },
-      { label: '證書預警', share: state.certificates.length ? due / state.certificates.length : 0 },
+      { label: '維修中', share: scopedMachines.length ? repairing / scopedMachines.length : 0 },
+      { label: '證書預警', share: scopedCerts.length ? due / scopedCerts.length : 0 },
     ],
-    sections,
+    sections: sections.length
+      ? sections
+      : [{ zh: '無設備', en: 'NONE', href: '#/machines', big: 0, unit: '台', sub: '此公司暫無機械', alert: false }],
   };
 }
 
@@ -79,7 +98,7 @@ export function renderRoute(route, extras) {
   const [section, id, action] = route.parts;
   const { state } = extras;
   if (!section) return renderOverview(state, extras);
-  if (section === 'fleet') return renderFleet(state);
+  if (section === 'fleet') return renderFleet(state, route.query);
   if (section === 'machines' && id === 'types') {
     if (!action || action === 'new') return renderTypeForm(state, null, extras);
     const type = typeOf(action, state);
@@ -297,7 +316,7 @@ function renderOverview(state) {
   const expiredCount = due.filter((d) => d.timing.state === 'expired').length;
   const openRepairs = state.repairs.filter((r) => r.status === 'open');
   const totalMachines = state.machines.length;
-  const operational = state.machines.filter((m) => m.status === '在場' || m.status === '調遷').length;
+  const operational = state.machines.filter((m) => m.status === '運作中' || m.status === '調遷').length;
   const availShare = totalMachines ? operational / totalMachines : 1;
   const availPct = Math.round(availShare * 100);
   const totalHours = state.machines.reduce((sum, m) => sum + (Number(m.hours) || 0), 0);
@@ -419,19 +438,39 @@ function renderOverview(state) {
     </div>`;
 }
 
-function renderFleet(state) {
-  const machines = state.machines;
+function renderFleet(state, query = {}) {
+  const allMachines = state.machines;
+  const activeCompany = COMPANIES.includes(query.company) ? query.company : '';
+  const machines = activeCompany
+    ? allMachines.filter((item) => item.company === activeCompany)
+    : allMachines;
+  const scopedIds = new Set(machines.map((m) => m.id));
+  const companyTail = activeCompany ? `&company=${encodeURIComponent(activeCompany)}` : '';
+  const companyQs = activeCompany ? `?company=${encodeURIComponent(activeCompany)}` : '';
   const count = (match) => machines.filter(match).length;
+
+  const companyTabs = [
+    `<a class="ef-chip${!activeCompany ? ' is-active' : ''}" href="#/fleet">全部公司 <b>${allMachines.length}</b></a>`,
+    ...COMPANIES.map((company) => {
+      const n = allMachines.filter((item) => item.company === company).length;
+      const on = activeCompany === company;
+      return `<a class="ef-chip${on ? ' is-active' : ''}" href="#/fleet?company=${encodeURIComponent(company)}">${esc(company)} <b>${n}</b></a>`;
+    }),
+  ].join('');
+
   const companyFigs = COMPANIES.map((company) => {
-    const n = count((item) => item.company === company);
-    return `<a href="#/machines?company=${encodeURIComponent(company)}"><b data-fx-load>${n}</b><span>${esc(company)}</span></a>`;
+    const n = allMachines.filter((item) => item.company === company).length;
+    const on = activeCompany === company;
+    return `<a href="#/fleet?company=${encodeURIComponent(company)}"${on ? ' class="is-current-company"' : ''}><b data-fx-load>${n}</b><span>${esc(company)}</span></a>`;
   }).join('');
-  const onSite = count((item) => item.status === '在場');
+  const onSite = count((item) => item.status === '運作中');
   const repairing = count((item) => item.status === '維修中');
   const moving = count((item) => item.status === '調遷');
   const stopped = count((item) => item.status === '停用');
   const disciplineRows = DISCIPLINES.map((item) => `<li><span>${esc(item.code)} ${esc(item.name)}</span><span class="ef-field">${count((machine) => machine.discipline === item.code)} 台</span></li>`).join('');
-  const due = dueCertificates(state).slice(0, 4);
+  const due = dueCertificates(state)
+    .filter(({ cert }) => !activeCompany || scopedIds.has(cert.machineId))
+    .slice(0, 4);
   const dueRows = due.map(({ cert, timing }) => {
     const machine = machineById(cert.machineId);
     const when = timing.state === 'expired' ? `已過期 ${Math.abs(timing.days)} 日` : `餘 ${timing.days} 日`;
@@ -440,7 +479,7 @@ function renderFleet(state) {
   const hours = machines.reduce((sum, item) => sum + Number(item.hours || 0), 0);
   const sites = new Set(machines.map((item) => item.site).filter(Boolean));
   const openRepairs = state.repairs
-    .filter((item) => item.status === 'open')
+    .filter((item) => item.status === 'open' && (!activeCompany || !item.machineId || scopedIds.has(item.machineId)))
     .sort((a, b) => latestDate(b).localeCompare(latestDate(a)));
   const repairList = openRepairs.length
     ? `<ul class="ef-records">${openRepairs.map((item) => repairRecord(state, item, false)).join('')}</ul>`
@@ -450,22 +489,39 @@ function renderFleet(state) {
     ? `<ul class="ef-records">${repairMachines.map((item) => machineRecord(state, item, false)).join('')}</ul>`
     : '<p class="ef-empty">現時沒有維修中的機械。</p>';
 
-  // Chart 1: Fleet Count by Machine Type (10 types — clean & readable at 100+ units)
+  // Chart 1: Fleet Count by Machine Type (scoped to selected company!)
   const types = state.machineTypes || [];
-  const maxTypeCount = Math.max(1, ...types.map((t) => count((m) => m.type === t.code)));
-  const typeBars = types
-    .map((t) => {
-      const n = count((m) => m.type === t.code);
+  const allScopedTypes = types
+    .map((t) => ({ t, n: count((m) => m.type === t.code) }))
+    .filter((x) => x.n > 0)
+    .sort((a, b) => b.n - a.n);
+  const rankedTypes = allScopedTypes.slice(0, 12);
+  const maxTypeCount = Math.max(1, ...rankedTypes.map((x) => x.n));
+  const typeBars = rankedTypes
+    .map(({ t, n }) => {
       const hasRepair = machines.some((m) => m.type === t.code && m.status === '維修中');
       const ratio = Math.max(0.08, n / maxTypeCount).toFixed(3);
       return `<li class="${hasRepair ? 'is-here' : ''}" style="--v:${ratio}" title="${esc(t.name)} (${esc(t.code)})：${n} 台">
-        <span>${esc(t.code)}·${n}</span>
+        <a href="#/machines/type/${esc(t.code)}${companyQs}" style="color:inherit;text-decoration:none">${esc(t.code)}·${n}</a>
       </li>`;
     })
     .join('');
 
-  // Chart 2: Top 14 Highest-Runtime Units across the 100+ Fleet
+  // Full clickable list of machine types owned by the selected company (or all)
+  const typePills = allScopedTypes
+    .map(({ t, n }) => {
+      const hasRepair = machines.some((m) => m.type === t.code && m.status === '維修中');
+      return `<a class="ef-chip fleet-type-pill${hasRepair ? ' is-alert' : ''}" href="#/machines/type/${esc(t.code)}${companyQs}">
+        <span class="ef-tag${hasRepair ? ' is-current' : ''}">${esc(t.code)}</span>
+        <span>${esc(t.name)}</span>
+        <b>${n} 台</b>
+      </a>`;
+    })
+    .join('');
+
+  // Chart 2: Top 14 Highest-Runtime Units in scope
   const topHoursUnits = machines
+    .filter((m) => Number(m.hours) > 0)
     .slice()
     .sort((a, b) => (Number(b.hours) || 0) - (Number(a.hours) || 0))
     .slice(0, 14);
@@ -476,17 +532,25 @@ function renderFleet(state) {
       const isAlert = m.status === '維修中';
       const isHigh = (Number(m.hours) || 0) >= 10000;
       return `<li class="${isAlert ? 'is-here' : ''}${isHigh ? ' is-over' : ''}" style="--v:${ratio}" title="${esc(m.code)} (${esc(m.site)})：${num(m.hours)} 小時 · ${esc(m.status)}">
-        <span>${esc(m.code)}</span>
+        <a href="#/machines/${encodeURIComponent(m.code)}" style="color:inherit;text-decoration:none">${esc(m.code)}</a>
       </li>`;
     })
     .join('');
 
-  return `${head('設備總覽', 'AIC Fleet Telemetry', `全機隊 ${machines.length} 台 · 累計 ${hours.toLocaleString('en-HK')} 小時`)}
-    <p class="ef-actions" style="margin-bottom:1.1rem">
-      <a class="ef-btn go" href="#/machines?view=all">全部機械一覽</a>
-      <a class="ef-btn" href="#/hours">批次紀錄機鐘</a>
-      <button class="ef-btn" type="button" data-act="export-csv" data-kind="machines">匯出機械報表 (.csv)</button>
-    </p>
+  const scopeTitle = activeCompany ? `${activeCompany} 機隊 ${machines.length} 台` : `全機隊 ${machines.length} 台`;
+
+  return `${head('設備總覽', 'AIC Fleet Telemetry', `${scopeTitle} · ${allScopedTypes.length} 類機種 · 累計 ${hours.toLocaleString('en-HK')} 小時`)}
+    <div class="fleet-company-bar ef-panel hud-corner" role="navigation" aria-label="按公司篩選設備總覽">
+      <div class="fleet-company-bar-head">
+        <span class="ef-eyebrow slash">Company Scope // 先選公司再看所屬機械</span>
+        <div class="ef-actions" style="margin:0">
+          <a class="ef-btn go small" href="#/machines${activeCompany ? `?company=${encodeURIComponent(activeCompany)}` : '?view=all'}">${activeCompany ? `查看${esc(activeCompany)}機械名冊` : '全部機械一覽'}</a>
+          <a class="ef-btn small" href="#/hours">批次紀錄機鐘</a>
+          <button class="ef-btn small" type="button" data-act="export-csv" data-kind="machines">匯出報表 (.csv)</button>
+        </div>
+      </div>
+      <div class="fleet-company-chips">${companyTabs}</div>
+    </div>
     <div class="fleet">
       <div class="orbit">
         <figure class="hub"><svg class="ef-dial" data-dial role="group" aria-label="機種台數"></svg></figure>
@@ -497,9 +561,9 @@ function renderFleet(state) {
         <section class="ef-panel cut-bl tab-right r1">
           <h2><span class="ef-pair"><span class="ef-eyebrow">Status</span><span>運行狀態</span></span></h2>
           <div class="ef-figs">
-            <a href="#/machines?status=${encodeURIComponent('在場')}"><b data-fx-load>${onSite}</b><span>在場</span></a>
-            <a href="#/machines?status=${encodeURIComponent('維修中')}"${repairing ? ' class="is-alert"' : ''}><b data-fx-load>${repairing}</b><span>維修中</span></a>
-            <a href="#/machines?status=${encodeURIComponent('停用')}"><b data-fx-load>${stopped}</b><span>停用</span></a>
+            <a href="#/machines?status=${encodeURIComponent('運作中')}${companyTail}"><b data-fx-load>${onSite}</b><span>運作中</span></a>
+            <a href="#/machines?status=${encodeURIComponent('維修中')}${companyTail}"${repairing ? ' class="is-alert"' : ''}><b data-fx-load>${repairing}</b><span>維修中</span></a>
+            <a href="#/machines?status=${encodeURIComponent('停用')}${companyTail}"><b data-fx-load>${stopped}</b><span>停用</span></a>
           </div>
         </section>
         <section class="ef-panel lead-right l2">
@@ -527,14 +591,24 @@ function renderFleet(state) {
         </section>
       </div>
 
+      <section class="ef-panel hud-corner fleet-types-shelf">
+        <h2>
+          <span class="ef-pair">
+            <span class="ef-eyebrow slash">Machine Categories</span>
+            <span>${activeCompany ? `${esc(activeCompany)} 所屬機種明細` : '全機隊機種明細'}（共 ${allScopedTypes.length} 類 · 點擊直接進入該類機械）</span>
+          </span>
+        </h2>
+        <div class="fleet-type-pills">${typePills || '<p class="ef-empty">暫無機械資料。</p>'}</div>
+      </section>
+
       <div class="fleet-charts-2">
         <section class="ef-panel hud-corner fleet-chart-panel" style="margin-top:0">
-          <h2><span class="ef-pair"><span class="ef-eyebrow slash">Fleet Composition</span><span>十大機種規模分佈（高亮 = 該機種有維修中設備）</span></span></h2>
-          <ol class="ef-bars" style="margin-top:1.1rem">${typeBars}</ol>
+          <h2><span class="ef-pair"><span class="ef-eyebrow slash">Fleet Composition</span><span>${activeCompany ? `${esc(activeCompany)} 主要機種分佈` : '前 12 大機種規模分佈'}（高亮 = 該機種有維修中設備）</span></span></h2>
+          ${typeBars ? `<ol class="ef-bars" style="margin-top:1.1rem">${typeBars}</ol>` : '<p class="ef-empty">暫無資料。</p>'}
         </section>
         <section class="ef-panel hud-corner fleet-chart-panel" style="margin-top:0">
-          <h2><span class="ef-pair"><span class="ef-eyebrow slash">High-Runtime Watchlist</span><span>高時數重點監控機組 Top 14（頂標 = 超過 10,000 小時）</span></span></h2>
-          <ol class="ef-bars" style="margin-top:1.1rem">${topBars}</ol>
+          <h2><span class="ef-pair"><span class="ef-eyebrow slash">High-Runtime Watchlist</span><span>${activeCompany ? `${esc(activeCompany)} 高時數監控機組` : '高時數重點監控機組'} Top 14（頂標 = 超過 10,000 小時）</span></span></h2>
+          ${topBars ? `<ol class="ef-bars" style="margin-top:1.1rem">${topBars}</ol>` : '<p class="ef-empty">此公司暫無計時設備。</p>'}
         </section>
       </div>
 
@@ -544,7 +618,7 @@ function renderFleet(state) {
           ${repairList}
         </section>
         <section class="ef-panel hud-corner">
-          <h2><span class="ef-pair"><span class="ef-eyebrow slash">Down Units</span><span>維修中的機械</span></span> <a href="#/machines?status=${encodeURIComponent('維修中')}">名冊 →</a></h2>
+          <h2><span class="ef-pair"><span class="ef-eyebrow slash">Down Units</span><span>維修中的機械</span></span> <a href="#/machines?status=${encodeURIComponent('維修中')}${companyTail}">名冊 →</a></h2>
           ${machineList}
         </section>
       </div>
@@ -571,7 +645,7 @@ function renderTypeIndex(state, query = {}) {
   const cards = shown
     .map((type, idx) => {
       const units = matched(type);
-      const activeCount = units.filter((m) => m.status === '在場').length;
+      const activeCount = units.filter((m) => m.status === '運作中').length;
       const repCount = units.filter((m) => m.status === '維修中').length;
       const share = units.length ? activeCount / units.length : 0;
       const keep = new URLSearchParams();
@@ -594,7 +668,7 @@ function renderTypeIndex(state, query = {}) {
             <h3>${esc(type.name)}</h3>
             <p class="type-en">// ${esc(type.en || type.code)}${type.mountsEngine ? ' · ENGINE-MOUNT' : ''}</p>
             <div class="type-stats">
-              <span class="ef-field">在場 ${activeCount}</span>
+              <span class="ef-field">運作中 ${activeCount}</span>
               ${repCount ? `<span class="ef-state is-alert">維修中 ${repCount}</span>` : '<span class="ef-field">無停機維修</span>'}
             </div>
           </div>
@@ -690,7 +764,7 @@ function renderMachineCodes(state, type, query, extras) {
           const dueCerts = (state.certificates || []).filter(
             (c) => c.machineId === m.id && ['due', 'expired'].includes(certTiming(c).state),
           ).length;
-          return `<tr data-search-row>
+          return `<tr data-search-row data-href="#/machines/${esc(m.code)}">
             <td><a class="ef-tag" href="#/machines/${esc(m.code)}">${esc(m.code)}</a></td>
             <td>${esc(t?.short || m.type)}</td>
             <td><strong><a href="#/machines/${esc(m.code)}">${esc(m.manufacturer)} ${esc(m.model)}</a></strong></td>
@@ -779,39 +853,132 @@ function renderMachineCodes(state, type, query, extras) {
 }
 
 function machineSilhouetteSvg(typeCode) {
-  if (typeCode === 'CC') {
-    return `<svg class="dossier-silhouette" viewBox="0 0 280 180" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-      <rect x="46" y="138" width="94" height="20" rx="8" fill="currentColor" fill-opacity="0.14"/>
-      <circle cx="62" cy="148" r="5"/><circle cx="82" cy="148" r="5"/><circle cx="102" cy="148" r="5"/><circle cx="122" cy="148" r="5"/>
-      <path d="M56 138V108H126V138M38 114H56V134H38Z" fill="currentColor" fill-opacity="0.1"/>
-      <path d="M116 112L218 24M104 108L206 20M130 98L142 104M154 78L168 84M178 58L192 64M212 22L212 96" stroke-width="2.2"/>
-      <path d="M206 96H218V106L212 114L206 106Z" fill="var(--ef-signal)" stroke="currentColor"/>
+  if (typeCode === 'CC' || typeCode === 'SC') {
+    return `<svg class="dossier-silhouette dossier-silhouette-cc" viewBox="16 14 220 250" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <!-- Crawler Undercarriage -->
+      <rect x="44" y="232" width="128" height="24" rx="12" fill="currentColor" fill-opacity="0.1"/>
+      <rect x="52" y="237" width="112" height="14" rx="7" fill="var(--ef-panel)" stroke-width="1.2"/>
+      <circle cx="62" cy="244" r="5" fill="currentColor" fill-opacity="0.22"/>
+      <circle cx="80" cy="244" r="4" fill="currentColor" fill-opacity="0.16"/>
+      <circle cx="96" cy="244" r="4" fill="currentColor" fill-opacity="0.16"/>
+      <circle cx="112" cy="244" r="4" fill="currentColor" fill-opacity="0.16"/>
+      <circle cx="128" cy="244" r="4" fill="currentColor" fill-opacity="0.16"/>
+      <circle cx="144" cy="244" r="4" fill="currentColor" fill-opacity="0.16"/>
+      <circle cx="156" cy="244" r="5" fill="currentColor" fill-opacity="0.22"/>
+      <!-- Slewing Ring -->
+      <rect x="82" y="224" width="48" height="8" fill="currentColor" fill-opacity="0.18"/>
+      <!-- Counterweight Stack -->
+      <rect x="28" y="180" width="22" height="44" rx="2" fill="currentColor" fill-opacity="0.16"/>
+      <line x1="28" y1="194" x2="50" y2="194" stroke-width="1.1"/>
+      <line x1="28" y1="208" x2="50" y2="208" stroke-width="1.1"/>
+      <!-- Upper House & Machinery Deck -->
+      <path d="M50 186 H132 L144 196 V224 H50 Z" fill="currentColor" fill-opacity="0.08"/>
+      <rect x="114" y="196" width="24" height="18" rx="1.5" fill="var(--ef-panel)" stroke-width="1.3"/>
+      <line x1="56" y1="210" x2="106" y2="210" stroke-width="1" stroke-dasharray="4 3"/>
+      <!-- A-Frame Gantry & Pendant Cables -->
+      <path d="M56 186 L68 156 L84 186" stroke-width="1.6"/>
+      <line x1="68" y1="156" x2="212" y2="32" stroke-width="1.2"/>
+      <line x1="68" y1="156" x2="216" y2="38" stroke-width="1"/>
+      <!-- Lattice Boom -->
+      <path d="M98 192 L208 26 L220 34 L118 202 Z" fill="currentColor" fill-opacity="0.06" stroke-width="1.8"/>
+      <path d="M110 182 L128 186 L124 162 L142 164 L138 140 L156 142 L152 118 L170 120 L166 96 L184 98 L180 74 L198 76 L194 52 L212 54" stroke-width="1.15"/>
+      <!-- Boom Head Sheave -->
+      <circle cx="215" cy="31" r="6" fill="var(--ef-panel)" stroke-width="1.6"/>
+      <circle cx="215" cy="31" r="2" fill="currentColor"/>
+      <!-- Hoist Ropes -->
+      <line x1="212" y1="37" x2="212" y2="112" stroke-width="1.3"/>
+      <line x1="218" y1="37" x2="218" y2="112" stroke-width="1.3"/>
+      <!-- Yellow Hook Block -->
+      <path d="M206 112 H224 V130 L218 138 H212 L206 130 Z" fill="var(--ef-signal)" stroke="currentColor" stroke-width="1.6"/>
+      <circle cx="215" cy="121" r="3" fill="var(--ef-on-signal)" stroke="none"/>
+      <path d="M215 138 V146 C215 151 221 152 221 147 C221 144 218 143 218 143" stroke-width="2"/>
     </svg>`;
   }
-  if (typeCode === 'RCD' || typeCode === 'BG' || typeCode === 'SD') {
-    return `<svg class="dossier-silhouette" viewBox="0 0 280 180" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-      <rect x="64" y="138" width="104" height="20" rx="8" fill="currentColor" fill-opacity="0.14"/>
-      <rect x="76" y="102" width="76" height="36" fill="currentColor" fill-opacity="0.1"/>
-      <rect x="170" y="18" width="16" height="140" fill="currentColor" fill-opacity="0.08"/>
-      <rect x="160" y="68" width="36" height="26" fill="var(--ef-signal)" stroke="currentColor"/>
-      <line x1="152" y1="106" x2="170" y2="54" stroke-dasharray="4 3"/>
+  if (['RCD', 'BG', 'SD', 'P', 'TD', 'PR', 'HH', 'VH', 'SL'].includes(typeCode)) {
+    return `<svg class="dossier-silhouette" viewBox="0 0 280 220" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <rect x="64" y="168" width="104" height="22" rx="9" fill="currentColor" fill-opacity="0.14"/>
+      <rect x="76" y="130" width="76" height="38" fill="currentColor" fill-opacity="0.1"/>
+      <rect x="170" y="24" width="16" height="166" fill="currentColor" fill-opacity="0.08"/>
+      <rect x="160" y="84" width="36" height="28" fill="var(--ef-signal)" stroke="currentColor"/>
+      <line x1="152" y1="134" x2="170" y2="66" stroke-dasharray="4 3"/>
     </svg>`;
   }
-  if (typeCode === 'EX' || typeCode === 'TD') {
-    return `<svg class="dossier-silhouette" viewBox="0 0 280 180" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-      <rect x="52" y="138" width="92" height="20" rx="8" fill="currentColor" fill-opacity="0.14"/>
-      <path d="M64 138V102H128V138" fill="currentColor" fill-opacity="0.1"/>
-      <path d="M124 114L174 52L218 82L204 128" stroke-width="4" stroke-linejoin="round"/>
-      <path d="M196 128H216L208 152Z" fill="var(--ef-signal)" stroke="currentColor"/>
+  if (['EX', 'EVEX', 'DTEX', 'HL', 'EVHL'].includes(typeCode)) {
+    return `<svg class="dossier-silhouette" viewBox="0 0 280 220" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <rect x="52" y="168" width="92" height="22" rx="9" fill="currentColor" fill-opacity="0.14"/>
+      <path d="M64 168V130H128V168" fill="currentColor" fill-opacity="0.1"/>
+      <path d="M124 142L174 72L218 106L204 156" stroke-width="4" stroke-linejoin="round"/>
+      <path d="M196 156H216L208 182Z" fill="var(--ef-signal)" stroke="currentColor"/>
     </svg>`;
   }
-  return `<svg class="dossier-silhouette" viewBox="0 0 280 180" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-    <rect x="56" y="64" width="168" height="78" fill="currentColor" fill-opacity="0.08"/>
-    <rect x="72" y="80" width="64" height="44" fill="currentColor" fill-opacity="0.12"/>
-    <rect x="150" y="80" width="58" height="16" fill="var(--ef-signal)" stroke="currentColor"/>
-    <line x1="150" y1="112" x2="208" y2="112" stroke-dasharray="6 4"/>
-    <line x1="40" y1="142" x2="240" y2="142" stroke-width="2.5"/>
+  return `<svg class="dossier-silhouette" viewBox="0 0 280 220" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+    <rect x="56" y="84" width="168" height="82" fill="currentColor" fill-opacity="0.08"/>
+    <rect x="72" y="100" width="64" height="46" fill="currentColor" fill-opacity="0.12"/>
+    <rect x="150" y="100" width="58" height="18" fill="var(--ef-signal)" stroke="currentColor"/>
+    <line x1="150" y1="134" x2="208" y2="134" stroke-dasharray="6 4"/>
+    <line x1="40" y1="166" x2="240" y2="166" stroke-width="2.5"/>
   </svg>`;
+}
+
+const DOSSIER_ICONS = {
+  clock: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.2 1.4"/></svg>',
+  pin: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 14s4.5-4.1 4.5-7.6a4.5 4.5 0 1 0-9 0C3.5 9.9 8 14 8 14Z"/><circle cx="8" cy="6.4" r="1.5"/></svg>',
+  calendar: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.2" y="3.2" width="11.6" height="10.6" rx="1.2"/><path d="M2.2 6.6h11.6M5.4 1.8v2.6M10.6 1.8v2.6"/></svg>',
+  factory: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 14V7.5l4 2.2V7.5l4 2.2V3h4v11H2Z"/></svg>',
+  tag: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.2 8.2V2.6h5.6l6 6-5.6 5.6-6-6Z"/><circle cx="5.4" cy="5.6" r="1"/></svg>',
+  barcode: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 3.5v9M5.2 3.5v9M8 3.5v9M11.2 3.5v9M13.5 3.5v9"/></svg>',
+  status: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.2"/></svg>',
+  ruler: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 13 13 3M6.2 6.2l1.6 1.6M8.8 3.6l1.6 1.6M3.6 8.8l1.6 1.6"/></svg>',
+  weight: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5.5 5.5a2.5 2.5 0 0 1 5 0M3 13.5l1.2-7h7.6l1.2 7H3Z"/></svg>',
+  load: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2v4M5.5 6h5v3.5L8 11.5 5.5 9.5V6ZM8 11.5v1.6a1.5 1.5 0 1 0 1.5 1.5"/></svg>',
+  power: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 1.8 3.8 9h4l-1 5.2L12.2 7h-4L9 1.8Z"/></svg>',
+  gear: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.5"/><path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M12.4 3.6l-1.2 1.2M4.8 11.2l-1.2 1.2"/></svg>',
+};
+
+function specMeta(label) {
+  const map = {
+    主臂長度: { en: 'Main Boom', cat: '尺寸尺度', tone: 'dim', icon: 'ruler', note: '標準配置' },
+    副臂長度: { en: 'Jib Length', cat: '尺寸尺度', tone: 'dim', icon: 'ruler', note: '可選附屬配置' },
+    配重: { en: 'Counterweight', cat: '重量自重', tone: 'weight', icon: 'weight', note: '標準配重配置' },
+    安全操作負荷: { en: 'SWL', cat: '作業負荷', tone: 'load', icon: 'load', note: '最大額定負荷' },
+    最大鑽徑: { en: 'Max Diameter', cat: '尺寸尺度', tone: 'dim', icon: 'ruler', note: '標準鑽頭配置' },
+    最大樁徑: { en: 'Max Pile Dia.', cat: '尺寸尺度', tone: 'dim', icon: 'ruler', note: '標準樁徑範圍' },
+    最大深度: { en: 'Max Depth', cat: '作業範圍', tone: 'dim', icon: 'ruler', note: '最大額定深度' },
+    最大鑽深: { en: 'Max Drill Depth', cat: '作業範圍', tone: 'dim', icon: 'ruler', note: '標準鑽桿配置' },
+    最大鑽探深度: { en: 'Max Core Depth', cat: '作業範圍', tone: 'dim', icon: 'ruler', note: '地質鑽探上限' },
+    桅杆高度: { en: 'Mast Height', cat: '尺寸尺度', tone: 'dim', icon: 'ruler', note: '展開作業高度' },
+    最大扭矩: { en: 'Max Torque', cat: '動力性能', tone: 'power', icon: 'power', note: '額定輸出扭矩' },
+    扭矩: { en: 'Torque', cat: '動力性能', tone: 'power', icon: 'power', note: '額定輸出扭矩' },
+    套管直徑: { en: 'Casing Dia.', cat: '尺寸尺度', tone: 'dim', icon: 'ruler', note: '適用鋼套管' },
+    最大套管徑: { en: 'Max Casing', cat: '尺寸尺度', tone: 'dim', icon: 'ruler', note: '適用最大套管' },
+    拔管力: { en: 'Extraction Force', cat: '作業負荷', tone: 'load', icon: 'load', note: '最大液壓拔力' },
+    鏟斗容量: { en: 'Bucket Capacity', cat: '作業負荷', tone: 'load', icon: 'load', note: '標準土方斗' },
+    整機重量: { en: 'Operating Weight', cat: '重量自重', tone: 'weight', icon: 'weight', note: '含標準工作裝置' },
+    錘頭重量: { en: 'Chisel Weight', cat: '重量自重', tone: 'weight', icon: 'weight', note: '液壓破碎錘配置' },
+    衝擊能量: { en: 'Impact Energy', cat: '動力性能', tone: 'power', icon: 'power', note: '單次額定衝擊' },
+    出風量: { en: 'Free Air Delivery', cat: '動力性能', tone: 'power', icon: 'power', note: '額定連續排氣量' },
+    風壓: { en: 'Working Pressure', cat: '動力性能', tone: 'power', icon: 'power', note: '標準工作氣壓' },
+    額定容量: { en: 'Prime Power', cat: '動力性能', tone: 'power', icon: 'power', note: '連續發電額定輸出' },
+    輸出電壓: { en: 'Output Voltage', cat: '動力性能', tone: 'power', icon: 'power', note: '三相工業供電' },
+    功率: { en: 'Rated Power', cat: '動力性能', tone: 'power', icon: 'power', note: '額定輸出功率' },
+    排量: { en: 'Displacement', cat: '引擎本體', tone: 'dim', icon: 'gear', note: '氣缸總排氣量' },
+    機油更換週期: { en: 'Oil PM Interval', cat: '保養週期', tone: 'load', icon: 'clock', note: '建議定期保養間隔' },
+    下次保養剩餘: { en: 'PM Remaining', cat: '保養狀態', tone: 'weight', icon: 'status', note: '距下次換油倒數' },
+    廢氣排放標準: { en: 'Emission Std.', cat: '環保合規', tone: 'load', icon: 'status', note: 'NRMM / 排放級別' },
+    大維修年份: { en: 'Last Overhaul', cat: '維修履歷', tone: 'weight', icon: 'calendar', note: '最近一次大修記錄' },
+    下次大維修年份: { en: 'Next Overhaul', cat: '維修履歷', tone: 'dim', icon: 'calendar', note: '預計下次大修年份' },
+    車頭序號: { en: 'Engine S/N', cat: '動力核心', tone: 'power', icon: 'barcode', note: '機組引擎出廠序號' },
+    '適用機型／狀況': { en: 'Usage / Status', cat: '配套用途', tone: 'dim', icon: 'gear', note: '對應配套機組或狀態' },
+    新款分油器: { en: 'Oil Distributor', cat: '液壓改裝', tone: 'power', icon: 'gear', note: '分油器升級記錄' },
+    直起火牛: { en: 'Direct PSU', cat: '電氣配置', tone: 'power', icon: 'power', note: '火牛供電配置' },
+    動力站型號: { en: 'Power Pack', cat: '動力配套', tone: 'power', icon: 'power', note: '配套液壓動力站' },
+    動力站序號: { en: 'PP Serial', cat: '動力配套', tone: 'misc', icon: 'barcode', note: '動力站出廠編號' },
+    引擎型號: { en: 'Engine Model', cat: '動力核心', tone: 'power', icon: 'power', note: '裝配引擎型號' },
+    引擎編號: { en: 'Engine No.', cat: '動力核心', tone: 'misc', icon: 'barcode', note: '引擎機身序號' },
+    鉗身序號: { en: 'Clamp S/N', cat: '配套機身', tone: 'weight', icon: 'barcode', note: '對應震動錘鉗身序號' },
+    備註: { en: 'Remarks', cat: '檔案備註', tone: 'misc', icon: 'tag', note: '機械部備忘記錄' },
+  };
+  return map[label] || { en: '', cat: '技術規格', tone: 'misc', icon: 'gear', note: '設備登記參數' };
 }
 
 function renderMachine(state, machine, extras = {}) {
@@ -820,7 +987,9 @@ function renderMachine(state, machine, extras = {}) {
   const repairs = state.repairs.filter((item) => item.assetKind !== 'engine' && item.machineId === machine.id);
   const openRepairsCount = repairs.filter((r) => r.status === 'open').length;
   const certs = state.certificates.filter((item) => item.machineId === machine.id);
-  const dueCertsCount = certs.filter((c) => ['due', 'expired'].includes(certTiming(c).state)).length;
+  const expiredCerts = certs.filter((c) => certTiming(c).state === 'expired');
+  const dueCerts = certs.filter((c) => certTiming(c).state === 'due');
+  const dueCertsCount = expiredCerts.length + dueCerts.length;
   const docs = state.documents.filter((item) => item.machineId === machine.id);
   const logs = (state.hourLogs || [])
     .filter((h) => h.machineId === machine.id)
@@ -830,28 +999,94 @@ function renderMachine(state, machine, extras = {}) {
   const engineCard = engineOnMachine(state, machine);
   const activeTab = ['specs', 'repairs', 'papers', 'library'].includes(extras.dossierTab) ? extras.dossierTab : 'specs';
   const libRows = libraryPhotos(machine);
+  const specsExpanded = Boolean(extras.specsExpanded);
+
+  // Build Alert Strip (expired/due certs + open repairs)
+  const alertParts = [];
+  if (expiredCerts.length) {
+    const names = expiredCerts
+      .slice(0, 3)
+      .map((c) => certForm(c.form)?.name || c.form)
+      .join('、');
+    const more = expiredCerts.length > 3 ? '等' : '';
+    alertParts.push(`此設備有 <strong>${expiredCerts.length} 份證書已過期</strong>（${esc(names)}${more}）`);
+  } else if (dueCerts.length) {
+    const names = dueCerts
+      .slice(0, 3)
+      .map((c) => certForm(c.form)?.name || c.form)
+      .join('、');
+    alertParts.push(`此設備有 <strong>${dueCerts.length} 份證書即將到期</strong>（${esc(names)}）`);
+  }
+  if (openRepairsCount) {
+    alertParts.push(`<strong>${openRepairsCount} 項維修工單進行中</strong>`);
+  }
+  const alertTargetTab = expiredCerts.length || dueCerts.length ? 'papers' : 'repairs';
+  const alertBanner = alertParts.length
+    ? `<div class="dossier-alert-bar" role="status">
+        <div class="dossier-alert-text">
+          <span class="dossier-alert-ico" aria-hidden="true">▲</span>
+          <span>注意：${alertParts.join(' <span class="dossier-alert-sep">|</span> ')}</span>
+        </div>
+        <button type="button" class="dossier-alert-btn" data-act="dossier-tab" data-tab="${alertTargetTab}">立即查閱 →</button>
+      </div>`
+    : '';
+
+  // Status badge(s) in header
+  const statusTone =
+    machine.status === '維修中' ? 'is-warn' : machine.status === '運作中' ? 'is-ok' : machine.status === '停用' ? 'is-danger' : 'is-muted';
+  const secondarySitePill =
+    machine.status === '維修中' && machine.site && machine.site !== '屯門工場'
+      ? '<span class="dossier-pill is-ok-soft">運作中</span>'
+      : '';
 
   // Build Tab Content
   let tabContent = '';
   if (activeTab === 'specs') {
     const specs = specRowsOf(state, machine);
-    const tiles = specs.length
-      ? `<div class="spec-tiles">${specs
+    const extraSpecs = [
+      { label: '所屬公司', en: 'Owner', value: machine.company, unit: '', cat: '歸屬編制', tone: 'misc', icon: 'factory', note: '機械資產歸屬' },
+      { label: '工程類別', en: 'Discipline', value: `${machine.discipline} ${discipline?.name || ''}`.trim(), unit: '', cat: '作業分類', tone: 'load', icon: 'gear', note: discipline?.en || '' },
+      { label: '地盤座標', en: 'GPS Telemetry', value: machine.lat && machine.lng ? `${Number(machine.lat).toFixed(3)}, ${Number(machine.lng).toFixed(3)}` : '—', unit: '', cat: '地理定位', tone: 'dim', icon: 'pin', note: machine.site || '' },
+      { label: '機種代號', en: 'Asset Class', value: `${machine.type} ${type?.name || ''}`.trim(), unit: '', cat: '資產分類', tone: 'weight', icon: 'tag', note: type?.en || '' },
+    ];
+
+    const specRowsHtml = specs.length
+      ? specs
           .map((row) => {
             const val = String(row.value || '').trim();
             const unit = val && row.unit ? ` ${row.unit}` : '';
-            return `<div class="spec-tile"><small>${esc(row.label)}</small><strong>${val ? `${esc(val)}${esc(unit)}` : '—'}</strong></div>`;
+            const meta = specMeta(row.label);
+            const labelEn = meta.en ? ` <span class="spec-en">(${esc(meta.en)})</span>` : '';
+            return `<tr>
+              <td class="spec-col-name"><span class="d-ico" aria-hidden="true">${DOSSIER_ICONS[meta.icon] || DOSSIER_ICONS.gear}</span><span>${esc(row.label)}${labelEn}</span></td>
+              <td class="spec-col-val"><strong>${val ? `${esc(val)}${esc(unit)}` : '—'}</strong></td>
+              <td class="spec-col-cat"><span class="spec-cat-tag is-${meta.tone}">${esc(meta.cat)}</span></td>
+              <td class="spec-col-note">${esc(meta.note)}</td>
+            </tr>`;
           })
-          .join('')}</div>`
-      : '<section class="ef-panel"><p class="ef-empty" style="margin:0">這台機械尚未設定機種專屬規格，可在編輯檔案中新增。</p></section>';
+          .join('')
+      : `<tr><td colspan="4" class="spec-empty-cell">尚未設定機種專屬規格，點擊上方「參數設置」即可新增。</td></tr>`;
 
-    let hoursBody = '<p class="ef-empty" style="margin:0.5rem 0 0">尚無打卡紀錄。點擊上方「紀錄機鐘」即可新增第一筆運行時數。</p>';
+    const extraRowsHtml = specsExpanded
+      ? extraSpecs
+          .map(
+            (row) => `<tr class="is-extra-spec">
+              <td class="spec-col-name"><span class="d-ico" aria-hidden="true">${DOSSIER_ICONS[row.icon] || DOSSIER_ICONS.gear}</span><span>${esc(row.label)} <span class="spec-en">(${esc(row.en)})</span></span></td>
+              <td class="spec-col-val"><strong>${esc(row.value)}</strong></td>
+              <td class="spec-col-cat"><span class="spec-cat-tag is-${row.tone}">${esc(row.cat)}</span></td>
+              <td class="spec-col-note">${esc(row.note)}</td>
+            </tr>`,
+          )
+          .join('')
+      : '';
+
+    let hoursBody = '<p class="ef-empty" style="margin:0.75rem 0 0">尚無打卡紀錄。點擊上方「+ 紀錄機鐘」即可新增第一筆運行時數。</p>';
     if (logs.length) {
-      const recent = logs.slice(-6);
+      const recent = logs.slice(-12);
       const maxRun = Math.max(1, ...recent.map((l) => Number(l.runHours) || 0));
       const slimBars = recent
         .map((l) => {
-          const v = Math.max(0.14, (Number(l.runHours) || 0) / maxRun).toFixed(3);
+          const v = Math.max(0.18, (Number(l.runHours) || 0) / maxRun).toFixed(3);
           return `<li style="--v:${v}" title="${esc(fmtDate(l.date))}：+${num(l.runHours)} 小時">
             <b>${num(l.runHours)}h</b>
             <span>${esc(l.date.slice(5).replace('-', '.'))}</span>
@@ -861,13 +1096,13 @@ function renderMachine(state, machine, extras = {}) {
       const logItems = logs
         .slice()
         .reverse()
-        .slice(0, 6)
+        .slice(0, 12)
         .map(
           (l) => `<li>
             <span class="ef-field">${esc(fmtDate(l.date))}</span>
-            <span class="ef-field">${num(l.previous)} → ${num(l.reading)}</span>
+            <span class="ef-field hour-log-range">${num(l.previous)} → ${num(l.reading)}</span>
             <span class="hour-delta-pill">+${num(l.runHours)}h</span>
-            <span class="ef-field">${l.replaced ? '<span class="ef-state is-alert">換新錶</span>' : '正常打卡'}</span>
+            <span class="ef-field hour-log-status">${l.replaced ? '<span class="ef-state is-alert">換新錶</span>' : '正常打卡'}</span>
           </li>`,
         )
         .join('');
@@ -880,11 +1115,68 @@ function renderMachine(state, machine, extras = {}) {
       </div>`;
     }
 
-    tabContent = `${tiles}
-      <section class="ef-panel hud-corner">
-        <h2>
+    tabContent = `<section class="ef-panel hud-corner dossier-unified-panel">
+        <h2 class="dossier-panel-head">
+          <span class="ef-pair"><span class="ef-eyebrow slash">Telemetry &amp; Specifications</span><span>通用數據與機械規格</span></span>
+        </h2>
+        <div class="dossier-specs-split">
+          <div class="dossier-subblock">
+            <div class="dossier-subhead">
+              <div class="dossier-subhead-left">
+                <h3>通用數據</h3>
+                <span class="dossier-mini-pill">設備基本檔案</span>
+              </div>
+            </div>
+            <div class="dossier-table-wrap">
+              <table class="dossier-data-table">
+                <thead>
+                  <tr><th>資料項目</th><th class="num-col">當前數值</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><span class="d-ico" aria-hidden="true">${DOSSIER_ICONS.clock}</span>累計運行機鐘</td><td class="num-col" data-fx-load><strong>${num(machine.hours)} 小時</strong></td></tr>
+                  <tr><td><span class="d-ico" aria-hidden="true">${DOSSIER_ICONS.pin}</span>所在地盤</td><td class="num-col"><strong>${esc(machine.site)}</strong></td></tr>
+                  <tr><td><span class="d-ico" aria-hidden="true">${DOSSIER_ICONS.calendar}</span>出廠年份</td><td class="num-col"><strong>${esc(machine.yearMade)}</strong></td></tr>
+                  <tr><td><span class="d-ico" aria-hidden="true">${DOSSIER_ICONS.factory}</span>製造商</td><td class="num-col"><strong>${esc(machine.manufacturer)}</strong></td></tr>
+                  <tr><td><span class="d-ico" aria-hidden="true">${DOSSIER_ICONS.tag}</span>型號</td><td class="num-col"><strong>${esc(machine.model)}</strong></td></tr>
+                  <tr><td><span class="d-ico" aria-hidden="true">${DOSSIER_ICONS.barcode}</span>序列號</td><td class="num-col"><strong class="ef-field">${esc(machine.serial)}</strong></td></tr>
+                  <tr><td><span class="d-ico" aria-hidden="true">${DOSSIER_ICONS.status}</span>狀態</td><td class="num-col"><span class="dossier-pill ${statusTone}">${esc(machine.status)}</span></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="dossier-subblock">
+            <div class="dossier-subhead">
+              <div class="dossier-subhead-left">
+                <h3>機械規格</h3>
+              </div>
+              <div class="dossier-subhead-acts">
+                <a class="dossier-sub-btn" href="#/machines/${esc(machine.code)}/edit"><span class="d-ico" aria-hidden="true">${DOSSIER_ICONS.gear}</span>參數設置</a>
+                <button type="button" class="dossier-sub-btn" data-act="toggle-specs">${specsExpanded ? '收合全部規格 ↑' : '展開全部規格 →'}</button>
+              </div>
+            </div>
+            <div class="dossier-table-wrap">
+              <table class="dossier-spec-table">
+                <thead>
+                  <tr><th>參數項目</th><th class="num-col">當前數值</th><th>分類</th><th>備註</th></tr>
+                </thead>
+                <tbody>
+                  ${specRowsHtml}
+                  ${extraRowsHtml}
+                </tbody>
+              </table>
+              <button type="button" class="dossier-spec-expand-bar" data-act="toggle-specs">
+                <span>${specsExpanded ? '⌃ 收合額外技術規格' : `⌄ 展開其餘 ${extraSpecs.length} 項技術規格（所屬公司、工程類別、地盤座標等）`}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="ef-panel hud-corner dossier-meter-panel">
+        <h2 class="dossier-panel-head">
           <span class="ef-pair"><span class="ef-eyebrow slash">Meter History</span><span>機鐘打卡與稼動趨勢</span></span>
-          <a class="ef-btn small go" href="#/hours?machine=${esc(machine.code)}">+ 紀錄機鐘</a>
+          <a class="ef-btn small dossier-act-dark" href="#/hours?machine=${esc(machine.code)}">+ 紀錄機鐘</a>
         </h2>
         ${hoursBody}
       </section>`;
@@ -914,51 +1206,52 @@ function renderMachine(state, machine, extras = {}) {
       </section>
     </div>`;
   } else {
-    tabContent = `<section class="ef-panel hud-corner">${photoLibrary(machine)}</section>`;
+    tabContent = `<section class="ef-panel hud-corner dossier-gallery-panel">${photoLibrary(machine, extras)}</section>`;
   }
+
+  const repairTabBadge = openRepairsCount
+    ? `<span class="tab-badge is-warn">${openRepairsCount} 進行中</span>`
+    : repairs.length
+      ? `<span class="tab-badge">${repairs.length}</span>`
+      : '';
+  const paperTabBadge = expiredCerts.length
+    ? `<span class="tab-badge is-danger">${expiredCerts.length} 已過期</span>`
+    : dueCerts.length
+      ? `<span class="tab-badge is-warn">${dueCerts.length} 將到期</span>`
+      : certs.length + docs.length
+        ? `<span class="tab-badge">${certs.length + docs.length}</span>`
+        : '';
+  const libTabBadge = libRows.length ? `<span class="tab-badge">${libRows.length}</span>` : '';
 
   return `<div class="dossier-page">
       <p class="ef-crumb" style="margin:0"><a href="#/machines">機械設備</a><a href="#/machines/type/${esc(machine.type)}">${esc(type?.name || machine.type)}</a><span>${esc(machine.code)}</span></p>
 
       <header class="dossier-banner">
-        <div class="ef-tri" aria-hidden="true"><i></i><i></i><i></i></div>
         <div class="dossier-banner-inner">
           <div class="dossier-id-group">
             <span class="dossier-code">${esc(machine.code)}</span>
             <div class="dossier-heading">
               <div class="dossier-title-row">
                 <h1 tabindex="-1">${esc(machine.manufacturer)} ${esc(machine.model)}</h1>
-                <span class="ef-state ${stateClass(machine.status)}">${esc(machine.status)}</span>
+                <span class="dossier-pill ${statusTone}"><i class="dossier-dot" aria-hidden="true"></i>${esc(machine.status)}</span>
+                ${secondarySitePill}
               </div>
-              <p class="dossier-meta-line">${esc(type?.name || machine.type)} · ${esc(machine.company)} · ${esc(machine.discipline)} ${esc(discipline?.name || '')} · ${esc(machine.site)} · S/N ${esc(machine.serial)}</p>
+              <p class="dossier-meta-line">${esc(type?.name || machine.type)} · ${esc(machine.company)} · ${esc(machine.discipline)} ${esc(discipline?.name || '')} · ${esc(machine.site)} · S/N ${esc(machine.serial)} · ${esc(machine.yearMade)}出廠</p>
             </div>
           </div>
           <div class="dossier-banner-acts">
-            <a class="ef-btn go small" href="#/repairs/new?machine=${esc(machine.code)}">+ 填寫維修</a>
-            <a class="ef-btn small" href="#/hours?machine=${esc(machine.code)}">紀錄機鐘</a>
-            <a class="ef-btn small" href="#/map?at=${esc(machine.code)}">地圖定位</a>
-            <a class="ef-btn small" href="#/machines/${esc(machine.code)}/edit">編輯</a>
-            <button class="ef-btn small danger" type="button" data-act="delete-machine" data-id="${esc(machine.id)}">刪除</button>
+            <a class="ef-btn small dossier-act-dark" href="#/map?at=${esc(machine.code)}">地圖定位</a>
+            <a class="ef-btn small dossier-act-dark" href="#/machines/${esc(machine.code)}/edit">編輯</a>
+            <button class="ef-btn small dossier-act-danger" type="button" data-act="delete-machine" data-id="${esc(machine.id)}">刪除</button>
           </div>
         </div>
+        ${alertBanner}
       </header>
 
       <div class="dossier-grid">
         <aside class="dossier-side">
           <section class="dossier-viewport" aria-label="設備外觀預覽">
-            ${bodyPhotos(machine)}
-          </section>
-
-          <section class="ef-panel hud-corner">
-            <h2><span class="ef-pair"><span class="ef-eyebrow slash">Telemetry</span><span>通用遙測數據</span></span></h2>
-            <ul class="ef-ledger">
-              <li><span>累計運行機鐘</span><span class="ef-field" data-fx-load>${num(machine.hours)} 小時</span></li>
-              <li><span>所在地盤</span><span class="ef-field">${esc(machine.site)}</span></li>
-              <li><span>出廠年份</span><span class="ef-field">${esc(machine.yearMade)}</span></li>
-              <li><span>製造商</span><span class="ef-field">${esc(machine.manufacturer)}</span></li>
-              <li><span>型號</span><span class="ef-field">${esc(machine.model)}</span></li>
-              <li><span>序列號</span><span class="ef-field">${esc(machine.serial)}</span></li>
-            </ul>
+            ${bodyPhotos(machine, extras.photoId)}
           </section>
 
           ${engineCard}
@@ -966,10 +1259,10 @@ function renderMachine(state, machine, extras = {}) {
 
         <div class="dossier-main">
           <div class="dossier-tabs" role="tablist" aria-label="設備檔案分頁">
-            <button type="button" class="dossier-tab" role="tab" aria-selected="${activeTab === 'specs'}" data-act="dossier-tab" data-tab="specs">01 規格與機鐘</button>
-            <button type="button" class="dossier-tab" role="tab" aria-selected="${activeTab === 'repairs'}" data-act="dossier-tab" data-tab="repairs">02 維修工單 <span class="tab-badge${openRepairsCount ? ' is-alert' : ''}">${repairs.length}</span></button>
-            <button type="button" class="dossier-tab" role="tab" aria-selected="${activeTab === 'papers'}" data-act="dossier-tab" data-tab="papers">03 證書與圖紙 <span class="tab-badge${dueCertsCount ? ' is-alert' : ''}">${certs.length + docs.length}</span></button>
-            <button type="button" class="dossier-tab" role="tab" aria-selected="${activeTab === 'library'}" data-act="dossier-tab" data-tab="library">04 現場圖片庫 <span class="tab-badge">${libRows.length}</span></button>
+            <button type="button" class="dossier-tab" role="tab" aria-selected="${activeTab === 'specs'}" data-act="dossier-tab" data-tab="specs">01 規格與數據</button>
+            <button type="button" class="dossier-tab" role="tab" aria-selected="${activeTab === 'repairs'}" data-act="dossier-tab" data-tab="repairs">02 維修工單 ${repairTabBadge}</button>
+            <button type="button" class="dossier-tab" role="tab" aria-selected="${activeTab === 'papers'}" data-act="dossier-tab" data-tab="papers">03 證書與圖紙 ${paperTabBadge}</button>
+            <button type="button" class="dossier-tab" role="tab" aria-selected="${activeTab === 'library'}" data-act="dossier-tab" data-tab="library">04 現場圖片庫 ${libTabBadge}</button>
           </div>
           ${tabContent}
         </div>
@@ -977,55 +1270,207 @@ function renderMachine(state, machine, extras = {}) {
     </div>`;
 }
 
-function bodyPhotos(machine) {
+function bodyPhotos(machine, focusedPhotoId = '') {
   const photos = machine.photos || [];
-  const uploadBtn = `<label class="file-btn dossier-upload-float"><span class="ef-btn small">上傳預覽圖</span><input type="file" accept="image/*" multiple data-photo-for="${esc(machine.id)}" aria-label="上傳預覽圖"></label>`;
+  const uploadBtn = `<label class="file-btn"><span class="dossier-upload-btn">上傳預覽圖</span><input type="file" accept="image/*" multiple data-photo-for="${esc(machine.id)}" aria-label="上傳預覽圖"></label>`;
   if (!photos.length) {
-    return `<div class="dossier-photo-box">${machineSilhouetteSvg(machine.type)}${uploadBtn}</div>`;
+    return `<div class="dossier-photo-box">${machineSilhouetteSvg(machine.type)}</div>
+      <div class="dossier-viewport-bar">
+        <div class="dossier-pager">
+          <button type="button" class="dossier-page-btn" disabled aria-label="上一張">&lt;</button>
+          <span class="dossier-page-num">1/1</span>
+          <button type="button" class="dossier-page-btn" disabled aria-label="下一張">&gt;</button>
+        </div>
+        ${uploadBtn}
+      </div>`;
   }
-  const [main, ...rest] = photos;
-  const mainSrc = resolveMedia(main.dataUrl);
-  const thumbs = rest.length
-    ? `<ul class="dossier-thumbs">${rest
-        .map((photo, index) => {
-          const src = resolveMedia(photo.dataUrl);
-          return `<li><button type="button" data-act="preview-photo" data-id="${esc(machine.id)}" data-photo="${esc(photo.id)}" aria-label="放大預覽圖 ${index + 2}"><img src="${esc(src)}" alt="${esc(photo.name)}"></button></li>`;
-        })
-        .join('')}</ul>`
-    : '';
+  let idx = photos.findIndex((p) => p.id === focusedPhotoId);
+  if (idx < 0) idx = 0;
+  const active = photos[idx];
+  const activeSrc = resolveMedia(active.dataUrl);
   return `<div class="dossier-photo-box">
-      <button type="button" class="dossier-cover-btn" data-act="preview-photo" data-id="${esc(machine.id)}" data-photo="${esc(main.id)}" aria-label="放大主預覽圖">
-        <img src="${esc(mainSrc)}" alt="${esc(main.name)}">
+      <button type="button" class="dossier-cover-btn" data-act="preview-photo" data-id="${esc(machine.id)}" data-photo="${esc(active.id)}" aria-label="放大預覽圖">
+        <img src="${esc(activeSrc)}" alt="${esc(active.name)}">
       </button>
+    </div>
+    <div class="dossier-viewport-bar">
+      <div class="dossier-pager">
+        <button type="button" class="dossier-page-btn" data-act="photo-step" data-id="${esc(machine.id)}" data-dir="-1"${idx === 0 ? ' disabled' : ''} aria-label="上一張">&lt;</button>
+        <span class="dossier-page-num">${idx + 1}/${photos.length}</span>
+        <button type="button" class="dossier-page-btn" data-act="photo-step" data-id="${esc(machine.id)}" data-dir="1"${idx === photos.length - 1 ? ' disabled' : ''} aria-label="下一張">&gt;</button>
+      </div>
       ${uploadBtn}
-    </div>${thumbs}`;
+    </div>`;
 }
 
-function photoLibrary(machine) {
+function fmtFileSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (!n) return '';
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+
+function groupLibraryBatches(rows) {
+  const map = new Map();
+  for (const photo of rows) {
+    const key = photo.batchId || `${photo.takenOn || ''}|${photo.note || ''}`;
+    if (!map.has(key)) {
+      map.set(key, {
+        key,
+        takenOn: photo.takenOn || '',
+        title: photo.title || String(photo.note || photo.name || '現場圖片紀錄').split(/[，。,.；;\n]/)[0].trim(),
+        note: photo.note || '',
+        tag: photo.tag || '現場紀錄',
+        uploader: photo.uploader || '機械部人員',
+        photos: [],
+      });
+    }
+    map.get(key).photos.push(photo);
+  }
+  return [...map.values()].sort((a, b) => String(b.takenOn).localeCompare(String(a.takenOn)));
+}
+
+function photoLibrary(machine, extras = {}) {
   const rows = libraryPhotos(machine);
-  const tiles = rows
-    .map((photo) => {
-      const src = resolveMedia(photo.dataUrl);
-      return `<li>
-      <button type="button" data-act="preview-library" data-id="${esc(machine.id)}" data-photo="${esc(photo.id)}" aria-label="放大 ${esc(photo.takenOn ? fmtDate(photo.takenOn) : '未記日期')} ${esc(photo.note)}">
-        <img src="${esc(src)}" alt="">
-      </button>
-      <p class="ef-field">${esc(photo.takenOn ? fmtDate(photo.takenOn) : '未記日期')}</p>
-      <p>${esc(photo.note || photo.name)}</p>
-    </li>`;
-    })
-    .join('');
-  return `<h2><span class="ef-pair"><span class="ef-eyebrow slash">Field Gallery</span><span>現場圖片庫 (${rows.length} 張)</span></span></h2>
-    <form class="ef-form library-add" id="library-form" style="margin-top:0.75rem">
-      <div class="grid-2">
-        ${field('拍攝日期', 'takenOn', today(), '', 'date')}
-        ${field('說明', 'note', '', '這批圖片在記錄什麼（如：更換主卷揚來令片）')}
-      </div>
-      <p class="ef-actions" style="margin-top:0.65rem">
-        <label class="file-btn"><span class="ef-btn">選擇照片並加入圖片庫</span><input type="file" accept="image/*" multiple data-library-for="${esc(machine.id)}" aria-label="加入圖片庫"></label>
-      </p>
-    </form>
-    ${rows.length ? `<ul class="gallery">${tiles}</ul>` : '<p class="ef-empty">還沒有歷史圖片。不同時間拍攝的現場檢修照片會保存在這裡。</p>'}`;
+  const batches = groupLibraryBatches(rows);
+  const draft = extras.galleryDraft || { takenOn: '', note: '', staged: [] };
+  const openMap = extras.galleryOpen || {};
+  const editingKey = extras.galleryEditing || '';
+  const staged = draft.staged || [];
+  const draftDate = draft.takenOn || today();
+  const draftNote = draft.note || '';
+
+  const stagedChips = staged.length
+    ? `<div class="gallery-staged-list">${staged
+        .map(
+          (item) => `<div class="gallery-staged-chip">
+            <img src="${esc(item.dataUrl)}" alt="">
+            <div class="gallery-staged-meta">
+              <span class="gallery-staged-name"><i class="gallery-check" aria-hidden="true">✓</i>${esc(item.name)}</span>
+              <small>${esc(fmtFileSize(item.sizeBytes))}</small>
+            </div>
+            <button type="button" class="gallery-unstage-btn" data-act="gallery-unstage" data-stage-id="${esc(item.id)}" aria-label="移除 ${esc(item.name)}">×</button>
+          </div>`,
+        )
+        .join('')}</div>`
+    : '<p class="gallery-drop-empty">尚未選擇相片。可一次選取多張，或直接將相片拖曳至此框內。</p>';
+
+  const historyHtml = batches.length
+    ? `<div class="gallery-records">${batches
+        .map((batch, idx) => {
+          const isOpen = batch.key in openMap ? Boolean(openMap[batch.key]) : idx === 0;
+          const isEditing = editingKey === batch.key;
+          const dateLabel = batch.takenOn ? batch.takenOn.replaceAll('-', '/') : '未記日期';
+          const tagTone = batch.tag === '檢修保養' ? 'is-maint' : batch.tag === '進場檢查' ? 'is-inspect' : batch.tag === '故障紀錄' ? 'is-fault' : 'is-misc';
+
+          if (!isOpen && !isEditing) {
+            return `<article class="gallery-record-card is-collapsed">
+              <div class="gallery-record-head">
+                <div class="gallery-record-title-wrap">
+                  <span class="gallery-rec-ico" aria-hidden="true">📁</span>
+                  <strong class="gallery-record-title">紀錄：${esc(dateLabel)} · ${esc(batch.title)}</strong>
+                  <span class="gallery-cat-pill ${tagTone}">${esc(batch.tag)}</span>
+                  <span class="gallery-count-pill">共 ${batch.photos.length} 張相片</span>
+                </div>
+                <div class="gallery-record-acts">
+                  <span class="gallery-uploader">上傳者：${esc(batch.uploader)}</span>
+                  <button type="button" class="dossier-sub-btn" data-act="gallery-toggle" data-batch="${esc(batch.key)}">展開相片 (${batch.photos.length}張) →</button>
+                </div>
+              </div>
+            </article>`;
+          }
+
+          const editBlock = isEditing
+            ? `<div class="gallery-edit-box" data-gallery-edit-form="${esc(batch.key)}">
+                <div class="gallery-edit-grid">
+                  <label class="field"><span>拍攝日期</span><input type="date" name="takenOn" value="${esc(batch.takenOn || today())}"></label>
+                  <label class="field"><span>分類標籤</span><select name="tag">
+                    ${['檢修保養', '進場檢查', '故障紀錄', '現場紀錄'].map((t) => `<option value="${esc(t)}"${batch.tag === t ? ' selected' : ''}>${esc(t)}</option>`).join('')}
+                  </select></label>
+                  <label class="field"><span>紀錄標題</span><input type="text" name="title" value="${esc(batch.title)}"></label>
+                  <label class="field"><span>詳細說明</span><input type="text" name="note" value="${esc(batch.note)}"></label>
+                </div>
+                <div class="gallery-edit-acts">
+                  <button type="button" class="ef-btn small dossier-act-dark" data-act="gallery-edit-save" data-id="${esc(machine.id)}" data-batch="${esc(batch.key)}">儲存變更</button>
+                  <button type="button" class="dossier-sub-btn" data-act="gallery-edit-cancel">取消</button>
+                </div>
+              </div>`
+            : batch.note
+              ? `<p class="gallery-record-note">說明：${esc(batch.note)}</p>`
+              : '';
+
+          const photoCards = batch.photos
+            .map((photo, pIdx) => {
+              const src = resolveMedia(photo.dataUrl);
+              const sizeStr = fmtFileSize(photo.sizeBytes);
+              return `<div class="gallery-photo-card">
+                <button type="button" class="gallery-photo-thumb" data-act="preview-library" data-id="${esc(machine.id)}" data-photo="${esc(photo.id)}" aria-label="預覽 ${esc(photo.name)}">
+                  <img src="${esc(src)}" alt="${esc(photo.name)}">
+                </button>
+                <div class="gallery-photo-foot">
+                  <div class="gallery-photo-name-row">
+                    <span class="gallery-photo-name" title="${esc(photo.name)}">${pIdx + 1}. ${esc(photo.name)}</span>
+                    <button type="button" class="gallery-eye-btn" data-act="preview-library" data-id="${esc(machine.id)}" data-photo="${esc(photo.id)}" aria-label="放大檢視">
+                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1.5 8s2.4-4 6.5-4 6.5 4 6.5 4-2.4 4-6.5 4-6.5-4-6.5-4Z"/><circle cx="8" cy="8" r="1.8"/></svg>
+                    </button>
+                  </div>
+                  ${sizeStr ? `<span class="gallery-photo-size">${esc(sizeStr)}</span>` : ''}
+                </div>
+              </div>`;
+            })
+            .join('');
+
+          return `<article class="gallery-record-card is-expanded">
+            <div class="gallery-record-head">
+              <div class="gallery-record-title-wrap">
+                <span class="gallery-rec-ico is-pin" aria-hidden="true">📌</span>
+                <strong class="gallery-record-title">紀錄：${esc(dateLabel)} · ${esc(batch.title)}</strong>
+                <span class="gallery-cat-pill ${tagTone}">${esc(batch.tag)}</span>
+                <span class="gallery-count-pill">共 ${batch.photos.length} 張相片</span>
+              </div>
+              <div class="gallery-record-acts">
+                <span class="gallery-uploader">上傳者：${esc(batch.uploader)}</span>
+                <button type="button" class="dossier-sub-btn" data-act="gallery-download" data-id="${esc(machine.id)}" data-batch="${esc(batch.key)}">↓ 下載全部相片</button>
+                <button type="button" class="dossier-sub-btn" data-act="gallery-edit" data-batch="${esc(batch.key)}">✎ 編輯</button>
+                <label class="file-btn"><span class="dossier-sub-btn">+ 補傳相片</span><input type="file" accept="image/*" multiple data-id="${esc(machine.id)}" data-gallery-append="${esc(batch.key)}" aria-label="補傳相片"></label>
+                <button type="button" class="dossier-sub-btn" data-act="gallery-toggle" data-batch="${esc(batch.key)}" title="收合">⌃</button>
+              </div>
+            </div>
+            ${editBlock}
+            <div class="gallery-photo-grid">${photoCards}</div>
+          </article>`;
+        })
+        .join('')}</div>`
+    : '<p class="ef-empty" style="margin:0.4rem 0 0">還沒有歷史圖片紀錄。可於上方選擇多張相片建立第一筆現場紀錄。</p>';
+
+  return `<h2 class="dossier-panel-head"><span class="ef-pair"><span class="ef-eyebrow slash">Field Gallery</span><span>現場圖片庫 (${batches.length} 筆紀錄 · 共 ${rows.length} 張相片)</span></span></h2>
+    <div class="gallery-section">
+      <h3 class="gallery-section-title">新增圖片紀錄 (支援批次上傳多張相片)</h3>
+      <form class="ef-form gallery-add-form" id="library-form">
+        <div class="gallery-inputs-row">
+          ${field('拍攝日期', 'takenOn', draftDate, '', 'date')}
+          ${field('說明', 'note', draftNote, '這批圖片在記錄什麼（如：更換主卷揚鋼絲繩與滑輪檢修，檢查鋼絲繩磨損及滑輪運轉狀態。）')}
+        </div>
+        <div class="gallery-dropzone" data-gallery-drop>
+          <div class="gallery-drop-top">
+            <label class="gallery-pick-trigger">
+              <span class="d-ico" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3.5" width="12" height="9.5" rx="1.2"/><circle cx="8" cy="8.3" r="2.2"/><path d="M5.5 3.5 6.3 2h3.4l.8 1.5"/></svg></span>
+              <span>點擊選擇相片 或 拖曳多張相片至此 (支援批次上傳)</span>
+              <input type="file" accept="image/*" multiple data-gallery-stage aria-label="選擇多張相片">
+            </label>
+          </div>
+          <div class="gallery-drop-body">
+            ${stagedChips}
+            <button type="button" class="ef-btn small dossier-act-dark gallery-save-btn" data-act="gallery-save" data-id="${esc(machine.id)}"${staged.length ? '' : ' disabled'}>+ 儲存此筆紀錄 (${staged.length}張相片)</button>
+          </div>
+        </div>
+      </form>
+    </div>
+
+    <div class="gallery-section gallery-history-section">
+      <h3 class="gallery-section-title">歷史紀錄 (每筆紀錄可儲存多張相片)</h3>
+      ${historyHtml}
+    </div>`;
 }
 
 function libraryPhotos(machine) {
@@ -1058,7 +1503,7 @@ function renderMachineForm(state, machine, extras) {
         ${field('機械編號', 'code', code, '例如 CC03')}
         ${selectField('所屬公司', 'company', COMPANIES.map((item) => [item, item]), value('company', machine?.company || COMPANIES[0]))}
         ${selectField('工程類別', 'discipline', DISCIPLINES.map((item) => [item.code, `${item.code} ${item.name}`]), value('discipline', machine?.discipline || 'BP'))}
-        ${selectField('狀態', 'status', STATUSES.map((item) => [item, item]), value('status', machine?.status || '在場'))}
+        ${selectField('狀態', 'status', STATUSES.map((item) => [item, item]), value('status', machine?.status || '運作中'))}
         ${field('廠商', 'manufacturer', value('manufacturer', machine?.manufacturer || ''))}
         ${field('型號', 'model', value('model', machine?.model || ''))}
         ${field('序列號', 'serial', value('serial', machine?.serial || ''))}
@@ -1123,33 +1568,46 @@ function engineOnMachine(state, machine) {
   const type = typeOf(machine.type, state);
   if (!mounted && !type?.mountsEngine) return '';
   if (!mounted) {
-    return `<section class="ef-panel">
-      <div class="dossier-engine-row">
+    return `<section class="ef-panel hud-corner dossier-engine-card">
+      <div class="dossier-engine-head">
         <div>
-          <span class="ef-eyebrow slash">Engine Slot</span>
-          <p style="margin:0.15rem 0 0;font-weight:800">動力引擎槽位 — 未掛載</p>
+          <span class="ef-eyebrow slash">Mounted Engine</span>
+          <h3>掛載動力引擎</h3>
         </div>
-        <a class="ef-btn small" href="#/engines">前往安裝 →</a>
+        <span class="dossier-engine-state">未掛載</span>
+      </div>
+      <p class="dossier-engine-empty">此機組動力槽位目前為空</p>
+      <div class="dossier-engine-foot">
+        <a class="dossier-engine-link" href="#/engines">前往引擎名冊安裝 →</a>
       </div>
     </section>`;
   }
   const repairing = engineIsRepairing(mounted, state.repairs);
   const label = engineStatusText(mounted, machine.code, repairing);
   const pm = engineServiceInfo(mounted);
-  return `<section class="ef-panel hud-corner">
-    <h2><span class="ef-pair"><span class="ef-eyebrow slash">Mounted Engine</span><span>掛載動力引擎</span></span><span class="ef-field">${esc(label)}</span></h2>
-    <ul class="ef-records"><li><a class="ef-record" href="#/engines/${esc(mounted.code)}">
-      <span class="ef-tag is-current">${esc(mounted.code)}</span>
-      <span class="name">${esc(mounted.manufacturer)} ${esc(mounted.model)}</span>
-      <span class="ef-field">${num(mounted.hours)} h</span>
-    </a></li></ul>
-    ${pm ? `<div class="pm-box">
-      <div class="ef-progress" style="--p:${pm.share.toFixed(2)}">
-        <span class="ef-eyebrow">機油保養週期 (${num(pm.interval)}h)</span>
-        <span class="ef-field">${pm.overdue ? `超期 ${num(Math.abs(pm.remaining))}h` : `餘 ${num(pm.remaining)}h`}</span>
-        <i></i>
+  return `<section class="ef-panel hud-corner dossier-engine-card">
+    <div class="dossier-engine-head">
+      <div>
+        <span class="ef-eyebrow slash">Mounted Engine</span>
+        <h3>掛載動力引擎</h3>
       </div>
+      <span class="dossier-engine-state">${esc(label)}</span>
+    </div>
+    <a class="dossier-engine-row-card" href="#/engines/${esc(mounted.code)}">
+      <span class="dossier-engine-badge">${esc(mounted.code)}</span>
+      <strong class="dossier-engine-model">${esc(mounted.manufacturer)} ${esc(mounted.model)}</strong>
+      <span class="dossier-engine-hours">${num(mounted.hours)} h</span>
+    </a>
+    ${pm ? `<div class="dossier-pm-wrap">
+      <div class="dossier-pm-meta">
+        <span>機油保養週期 (${num(pm.interval)}H)</span>
+        <strong class="${pm.overdue ? 'is-overdue' : ''}">${pm.overdue ? `超期 ${num(Math.abs(pm.remaining))}h` : `餘 ${num(pm.remaining)}h`}</strong>
+      </div>
+      <div class="dossier-pm-bar" style="--p:${Math.min(1, Math.max(0, pm.share)).toFixed(3)}"><i></i></div>
     </div>` : ''}
+    <div class="dossier-engine-foot">
+      <a class="dossier-engine-link" href="#/engines/${esc(mounted.code)}">前往引擎名冊 →</a>
+    </div>
   </section>`;
 }
 
@@ -1194,16 +1652,41 @@ function renderEngineList(state, query, extras) {
 }
 
 function engineSilhouetteSvg() {
-  return `<svg class="dossier-silhouette" viewBox="0 0 280 180" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-    <rect x="64" y="48" width="144" height="84" fill="currentColor" fill-opacity="0.08"/>
-    <rect x="82" y="34" width="108" height="14" fill="var(--ef-signal)" stroke="currentColor"/>
-    <circle cx="96" cy="90" r="22" fill="currentColor" fill-opacity="0.12"/>
-    <circle cx="96" cy="90" r="8" fill="var(--ef-signal)" stroke="currentColor"/>
-    <rect x="134" y="68" width="56" height="44" fill="currentColor" fill-opacity="0.1"/>
-    <line x1="142" y1="78" x2="182" y2="78"/><line x1="142" y1="90" x2="182" y2="90"/><line x1="142" y1="102" x2="182" y2="102"/>
-    <rect x="44" y="76" width="20" height="28" fill="currentColor" fill-opacity="0.15"/>
-    <rect x="208" y="68" width="24" height="44" fill="currentColor" fill-opacity="0.15"/>
-    <line x1="56" y1="138" x2="224" y2="138" stroke-width="3"/>
+  return `<svg class="dossier-silhouette" viewBox="16 14 248 210" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <!-- Base Mounting Skid -->
+    <rect x="34" y="182" width="212" height="14" rx="2" fill="currentColor" fill-opacity="0.12"/>
+    <line x1="24" y1="196" x2="256" y2="196" stroke-width="2.2"/>
+    <rect x="52" y="172" width="22" height="10" fill="currentColor" fill-opacity="0.18"/>
+    <rect x="206" y="172" width="22" height="10" fill="currentColor" fill-opacity="0.18"/>
+    <!-- Oil Pan -->
+    <path d="M70 152 H210 L202 172 H78 Z" fill="currentColor" fill-opacity="0.1"/>
+    <!-- Main Engine Block -->
+    <rect x="64" y="72" width="152" height="80" rx="3" fill="currentColor" fill-opacity="0.07" stroke-width="1.8"/>
+    <!-- Yellow Valve Cover / Cylinder Head -->
+    <rect x="78" y="48" width="124" height="24" rx="2" fill="var(--ef-signal)" stroke="currentColor" stroke-width="1.6"/>
+    <line x1="108" y1="48" x2="108" y2="72" stroke-width="1.2"/>
+    <line x1="140" y1="48" x2="140" y2="72" stroke-width="1.2"/>
+    <line x1="172" y1="48" x2="172" y2="72" stroke-width="1.2"/>
+    <!-- Exhaust Stack & Turbo -->
+    <path d="M188 48 V28 H206 V48" fill="currentColor" fill-opacity="0.12"/>
+    <circle cx="197" cy="60" r="10" fill="var(--ef-panel)" stroke-width="1.5"/>
+    <circle cx="197" cy="60" r="4" fill="currentColor" fill-opacity="0.25"/>
+    <!-- Flywheel & Belt Pulley Assembly -->
+    <circle cx="102" cy="112" r="26" fill="currentColor" fill-opacity="0.1"/>
+    <circle cx="102" cy="112" r="16" fill="var(--ef-panel)" stroke-width="1.4"/>
+    <circle cx="102" cy="112" r="7" fill="var(--ef-signal)" stroke="currentColor" stroke-width="1.4"/>
+    <!-- Radiator / Cooling Louvers -->
+    <rect x="142" y="88" width="60" height="48" rx="2" fill="currentColor" fill-opacity="0.09"/>
+    <line x1="150" y1="98" x2="194" y2="98" stroke-width="1.4"/>
+    <line x1="150" y1="108" x2="194" y2="108" stroke-width="1.4"/>
+    <line x1="150" y1="118" x2="194" y2="118" stroke-width="1.4"/>
+    <line x1="150" y1="128" x2="194" y2="128" stroke-width="1.4"/>
+    <!-- Front & Rear Couplings -->
+    <rect x="40" y="94" width="24" height="36" rx="2" fill="currentColor" fill-opacity="0.14"/>
+    <line x1="40" y1="106" x2="64" y2="106" stroke-width="1.1"/>
+    <line x1="40" y1="118" x2="64" y2="118" stroke-width="1.1"/>
+    <rect x="216" y="86" width="24" height="52" rx="2" fill="currentColor" fill-opacity="0.14"/>
+    <line x1="224" y1="86" x2="224" y2="138" stroke-width="1.1"/>
   </svg>`;
 }
 
@@ -1213,6 +1696,7 @@ function renderEngine(state, engine, extras = {}) {
   const repairing = engineIsRepairing(engine, state.repairs);
   const label = engineStatusText(engine, host?.code, repairing);
   const repairs = state.repairs.filter((item) => item.assetKind === 'engine' && item.engineId === engine.id);
+  const openRepairsCount = repairs.filter((r) => r.status === 'open').length;
   const specs = Array.isArray(engine.specList) ? engine.specList : [];
   const pm = engineServiceInfo(engine);
   const trail = (state.engineTrail || [])
@@ -1224,12 +1708,31 @@ function renderEngine(state, engine, extras = {}) {
   const candidates = mountCandidates(state, engine);
   const activeTab = ['overview', 'trail', 'repairs'].includes(extras.dossierTab) ? extras.dossierTab : 'overview';
 
+  const statusTone = repairing ? 'is-warn' : host ? 'is-ok' : 'is-muted';
+
+  const alertParts = [];
+  if (pm?.overdue) {
+    alertParts.push(`機油保養已超期 <strong>${num(Math.abs(pm.remaining))} 小時</strong>（目標 ${num(pm.nextAt)} h）`);
+  }
+  if (openRepairsCount) {
+    alertParts.push(`<strong>${openRepairsCount} 項維修工單進行中</strong>`);
+  }
+  const alertBanner = alertParts.length
+    ? `<div class="dossier-alert-bar" role="status">
+        <div class="dossier-alert-text">
+          <span class="dossier-alert-ico" aria-hidden="true">▲</span>
+          <span>注意：${alertParts.join(' <span class="dossier-alert-sep">|</span> ')}</span>
+        </div>
+        <button type="button" class="dossier-alert-btn" data-act="dossier-tab" data-tab="${openRepairsCount ? 'repairs' : 'overview'}">立即查閱 →</button>
+      </div>`
+    : '';
+
   let mountControl = '';
   if (engine.mountedMachineId) {
-    mountControl = `<p class="ef-lede" style="margin:0 0 0.75rem">此引擎目前掛載於 <a class="ef-tag is-current" href="#/machines/${esc(host?.code || '')}">${esc(host?.code || '—')}</a>（${esc(host ? typeOf(host.type, state)?.name || '' : '')} · ${esc(host?.site || '')}），宿主機械打卡機鐘時將自動同步累加。</p>
-      <p class="ef-actions"><button class="ef-btn" type="button" data-act="unmount-engine" data-id="${esc(engine.id)}">從 ${esc(host?.code || '機械')} 拆卸回庫</button></p>`;
+    mountControl = `<p class="ef-lede" style="margin:0 0 0.85rem">此引擎目前掛載於 <a class="dossier-engine-badge" style="text-decoration:none" href="#/machines/${esc(host?.code || '')}">${esc(host?.code || '—')}</a>（${esc(host ? typeOf(host.type, state)?.name || '' : '')} · ${esc(host?.site || '')}），宿主機械打卡機鐘時將自動同步累加。</p>
+      <p class="ef-actions" style="margin:0"><button class="ef-btn small dossier-act-dark" type="button" data-act="unmount-engine" data-id="${esc(engine.id)}">從 ${esc(host?.code || '機械')} 拆卸回庫</button><a class="ef-btn small" href="#/machines/${esc(host?.code || '')}">查看宿主機械 →</a></p>`;
   } else if (repairing) {
-    mountControl = '<p class="ef-notice" data-flag="維修鎖定">此引擎目前有進行中的維修工單，完成結案後即可重新掛載至機械。</p>';
+    mountControl = '<p class="ef-notice" data-flag="維修鎖定" style="margin:0">此引擎目前有進行中的維修工單，完成結案後即可重新掛載至機械。</p>';
   } else if (!candidates.length) {
     mountControl = '<p class="ef-empty" style="margin:0">現時沒有可掛載的空置機械槽位。</p>';
   } else {
@@ -1244,15 +1747,93 @@ function renderEngine(state, engine, extras = {}) {
 
   let tabBody = '';
   if (activeTab === 'overview') {
-    const kpiTiles = [
-      { label: '總運行機鐘', value: `${num(engine.hours)} h` },
-      { label: '功率／排量', value: powerLine(specs) },
-      { label: '機油更換週期', value: engine.oilHours ? `每 ${num(engine.oilHours)} h` : '未設定' },
-      { label: '下次保養剩餘', value: pm ? (pm.overdue ? `超期 ${num(Math.abs(pm.remaining))} h` : `${num(pm.remaining)} h`) : '—' },
+    const combinedSpecs = [
+      ...specs.map((row) => ({
+        label: row.label,
+        value: String(row.value || '').trim() ? `${String(row.value).trim()}${row.unit ? ` ${row.unit}` : ''}` : '—',
+      })),
+      {
+        label: '機油更換週期',
+        value: engine.oilHours ? `每 ${num(engine.oilHours)} h` : '未設定',
+      },
+      {
+        label: '下次保養剩餘',
+        value: pm ? (pm.overdue ? `超期 ${num(Math.abs(pm.remaining))} h` : `${num(pm.remaining)} h`) : '—',
+      },
     ];
-    tabBody = `<div class="spec-tiles">${kpiTiles.map((t) => `<div class="spec-tile"><small>${esc(t.label)}</small><strong>${esc(t.value)}</strong></div>`).join('')}</div>
+
+    const specRowsHtml = combinedSpecs
+      .map((row) => {
+        const meta = specMeta(row.label);
+        const labelEn = meta.en ? ` <span class="spec-en">(${esc(meta.en)})</span>` : '';
+        return `<tr>
+          <td class="spec-col-name"><span class="d-ico" aria-hidden="true">${DOSSIER_ICONS[meta.icon] || DOSSIER_ICONS.gear}</span><span>${esc(row.label)}${labelEn}</span></td>
+          <td class="spec-col-val"><strong>${esc(row.value)}</strong></td>
+          <td class="spec-col-cat"><span class="spec-cat-tag is-${meta.tone}">${esc(meta.cat)}</span></td>
+          <td class="spec-col-note">${esc(meta.note)}</td>
+        </tr>`;
+      })
+      .join('');
+
+    tabBody = `<section class="ef-panel hud-corner dossier-unified-panel">
+        <h2 class="dossier-panel-head">
+          <span class="ef-pair"><span class="ef-eyebrow slash">Telemetry &amp; Specifications</span><span>通用數據與引擎規格</span></span>
+        </h2>
+        <div class="dossier-specs-split">
+          <div class="dossier-subblock">
+            <div class="dossier-subhead">
+              <div class="dossier-subhead-left">
+                <h3>基本與掛載資訊</h3>
+                <span class="dossier-mini-pill">引擎基本檔案</span>
+              </div>
+            </div>
+            <div class="dossier-table-wrap">
+              <table class="dossier-data-table">
+                <thead>
+                  <tr><th>資料項目</th><th class="num-col">當前數值</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><span class="d-ico" aria-hidden="true">${DOSSIER_ICONS.clock}</span>總運行機鐘</td><td class="num-col" data-fx-load><strong>${num(engine.hours)} 小時</strong></td></tr>
+                  <tr><td><span class="d-ico" aria-hidden="true">${DOSSIER_ICONS.pin}</span>目前安裝於</td><td class="num-col">${host ? `<a class="dossier-engine-badge" style="text-decoration:none" href="#/machines/${esc(host.code)}">${esc(host.code)}</a>` : '<strong>庫存待命</strong>'}</td></tr>
+                  <tr><td><span class="d-ico" aria-hidden="true">${DOSSIER_ICONS.calendar}</span>安裝日期</td><td class="num-col"><strong>${esc(installedOn ? fmtDate(installedOn) : '—')}</strong></td></tr>
+                  <tr><td><span class="d-ico" aria-hidden="true">${DOSSIER_ICONS.power}</span>燃料類型</td><td class="num-col"><strong>${esc(engine.fuel || '—')}</strong></td></tr>
+                  <tr><td><span class="d-ico" aria-hidden="true">${DOSSIER_ICONS.gear}</span>排放標準</td><td class="num-col"><strong>${esc(engine.emission || '—')}</strong></td></tr>
+                  <tr><td><span class="d-ico" aria-hidden="true">${DOSSIER_ICONS.factory}</span>出廠年份</td><td class="num-col"><strong>${esc(engine.yearMade)}</strong></td></tr>
+                  <tr><td><span class="d-ico" aria-hidden="true">${DOSSIER_ICONS.barcode}</span>序列號</td><td class="num-col"><strong class="ef-field">${esc(engine.serial)}</strong></td></tr>
+                  <tr><td><span class="d-ico" aria-hidden="true">${DOSSIER_ICONS.status}</span>狀態</td><td class="num-col"><span class="dossier-pill ${statusTone}">${esc(label)}</span></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="dossier-subblock">
+            <div class="dossier-subhead">
+              <div class="dossier-subhead-left">
+                <h3>引擎規格</h3>
+              </div>
+              <div class="dossier-subhead-acts">
+                <a class="dossier-sub-btn" href="#/engines/${esc(engine.code)}/edit"><span class="d-ico" aria-hidden="true">${DOSSIER_ICONS.gear}</span>參數設置</a>
+              </div>
+            </div>
+            <div class="dossier-table-wrap">
+              <table class="dossier-spec-table">
+                <thead>
+                  <tr><th>參數項目</th><th class="num-col">當前數值</th><th>分類</th><th>備註</th></tr>
+                </thead>
+                <tbody>
+                  ${specRowsHtml}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <section class="ef-panel hud-corner">
-        <h2><span class="ef-pair"><span class="ef-eyebrow slash">Mount Control</span><span>宿主機械掛載與拆卸操作</span></span><span class="ef-state ${repairing ? 'is-alert' : ''}">${esc(label)}</span></h2>
+        <h2 class="dossier-panel-head">
+          <span class="ef-pair"><span class="ef-eyebrow slash">Mount Control</span><span>宿主機械掛載與拆卸操作</span></span>
+          <span class="dossier-pill ${statusTone}">${esc(label)}</span>
+        </h2>
         ${mountControl}
       </section>`;
   } else if (activeTab === 'trail') {
@@ -1263,7 +1844,7 @@ function renderEngine(state, engine, extras = {}) {
         return `<tr>
           <td>${esc(fmtStamp(item.at))}</td>
           <td><span class="ef-state">${esc(kind)}</span></td>
-          <td>${item.machineCode ? `<a class="ef-tag" href="#/machines/${esc(item.machineCode)}">${esc(item.machineCode)}</a>` : '—'}</td>
+          <td>${item.machineCode ? `<a class="dossier-engine-badge" style="text-decoration:none" href="#/machines/${esc(item.machineCode)}">${esc(item.machineCode)}</a>` : '—'}</td>
           <td>${esc(person?.name || '—')}</td>
           <td class="num">${item.kind === 'hours' ? `+${num(item.delta)} h` : '—'}</td>
           <td class="num">${num(item.engineHours)} h</td>
@@ -1288,28 +1869,32 @@ function renderEngine(state, engine, extras = {}) {
     </section>`;
   }
 
+  const repairTabBadge = openRepairsCount
+    ? `<span class="tab-badge is-warn">${openRepairsCount} 進行中</span>`
+    : `<span class="tab-badge">${repairs.length}</span>`;
+
   return `<div class="dossier-page">
       <p class="ef-crumb" style="margin:0"><a href="#/engines">動力引擎名冊</a><span>${esc(engine.code)}</span></p>
 
       <header class="dossier-banner">
-        <div class="ef-tri" aria-hidden="true"><i></i><i></i><i></i></div>
         <div class="dossier-banner-inner">
           <div class="dossier-id-group">
             <span class="dossier-code">${esc(engine.code)}</span>
             <div class="dossier-heading">
               <div class="dossier-title-row">
                 <h1 tabindex="-1">${esc(engine.manufacturer)} ${esc(engine.model)}</h1>
-                <span class="ef-state ${repairing ? 'is-alert' : ''}">${esc(label)}</span>
+                <span class="dossier-pill ${statusTone}"><i class="dossier-dot" aria-hidden="true"></i>${esc(label)}</span>
               </div>
               <p class="dossier-meta-line">動力引擎 · ${esc(engine.fuel || '柴油')} · ${esc(engine.emission || '—')} · ${esc(engine.yearMade)} 出廠 · S/N ${esc(engine.serial)}</p>
             </div>
           </div>
           <div class="dossier-banner-acts">
-            <a class="ef-btn go small" href="#/repairs/new?engine=${esc(engine.code)}">+ 填寫維修</a>
-            <a class="ef-btn small" href="#/engines/${esc(engine.code)}/edit">編輯規格</a>
-            <button class="ef-btn small danger" type="button" data-act="delete-engine" data-id="${esc(engine.id)}">刪除此引擎</button>
+            <a class="ef-btn small dossier-act-dark" href="#/repairs/new?engine=${esc(engine.code)}">+ 填寫維修</a>
+            <a class="ef-btn small dossier-act-dark" href="#/engines/${esc(engine.code)}/edit">編輯規格</a>
+            <button class="ef-btn small dossier-act-danger" type="button" data-act="delete-engine" data-id="${esc(engine.id)}">刪除此引擎</button>
           </div>
         </div>
+        ${alertBanner}
       </header>
 
       <div class="dossier-grid">
@@ -1318,25 +1903,30 @@ function renderEngine(state, engine, extras = {}) {
             <div class="dossier-photo-box">${engineSilhouetteSvg()}</div>
           </section>
 
-          <section class="ef-panel hud-corner">
-            <h2><span class="ef-pair"><span class="ef-eyebrow slash">Engine Specs</span><span>基本與掛載資訊</span></span></h2>
-            <ul class="ef-ledger">
-              ${infoRow('目前安裝於', host ? `<a class="ef-tag is-current" href="#/machines/${esc(host.code)}">${esc(host.code)}</a>` : '庫存待命')}
-              ${infoRow('安裝日期', esc(installedOn ? fmtDate(installedOn) : '—'))}
-              ${infoRow('燃料類型', esc(engine.fuel || '—'))}
-              ${infoRow('排放標準', esc(engine.emission || '—'))}
-              ${infoRow('出廠年份', esc(engine.yearMade))}
-              ${infoRow('序列號', esc(engine.serial))}
-            </ul>
-          </section>
-
-          ${pm ? `<section class="ef-panel hud-corner">
-            <h2><span class="ef-pair"><span class="ef-eyebrow slash">Oil Service PM</span><span>機油保養週期</span></span><span class="ef-field">${Math.round(pm.share * 100)}%</span></h2>
-            <div class="ef-progress" style="--p:${pm.share.toFixed(2)}; margin-bottom:0.65rem"><i></i></div>
-            <ul class="ef-ledger">
-              ${infoRow('上次保養機鐘', `${num(pm.lastAt)} 小時`)}
-              ${infoRow('下次保養目標', `${num(pm.nextAt)} 小時`)}
-            </ul>
+          ${pm ? `<section class="ef-panel hud-corner dossier-engine-card">
+            <div class="dossier-engine-head">
+              <div>
+                <span class="ef-eyebrow slash">Oil Service PM</span>
+                <h3>機油保養週期</h3>
+              </div>
+              <span class="dossier-engine-state">${Math.round(pm.share * 100)}%</span>
+            </div>
+            <div class="dossier-pm-wrap">
+              <div class="dossier-pm-meta">
+                <span>每 ${num(pm.interval)}H 保養</span>
+                <strong class="${pm.overdue ? 'is-overdue' : ''}">${pm.overdue ? `超期 ${num(Math.abs(pm.remaining))}h` : `餘 ${num(pm.remaining)}h`}</strong>
+              </div>
+              <div class="dossier-pm-bar" style="--p:${Math.min(1, Math.max(0, pm.share)).toFixed(3)}"><i></i></div>
+            </div>
+            <div class="dossier-table-wrap">
+              <table class="dossier-data-table">
+                <tbody>
+                  <tr><td>上次保養機鐘</td><td class="num-col"><strong>${num(pm.lastAt)} 小時</strong></td></tr>
+                  <tr><td>下次保養目標</td><td class="num-col"><strong>${num(pm.nextAt)} 小時</strong></td></tr>
+                </tbody>
+              </table>
+            </div>
+            ${host ? `<div class="dossier-engine-foot"><a class="dossier-engine-link" href="#/machines/${esc(host.code)}">前往宿主機械 ${esc(host.code)} →</a></div>` : ''}
           </section>` : ''}
         </aside>
 
@@ -1344,7 +1934,7 @@ function renderEngine(state, engine, extras = {}) {
           <div class="dossier-tabs" role="tablist" aria-label="引擎檔案分頁">
             <button type="button" class="dossier-tab" role="tab" aria-selected="${activeTab === 'overview'}" data-act="dossier-tab" data-tab="overview">01 規格與掛載</button>
             <button type="button" class="dossier-tab" role="tab" aria-selected="${activeTab === 'trail'}" data-act="dossier-tab" data-tab="trail">02 掛載與機鐘履歷 <span class="tab-badge">${trail.length}</span></button>
-            <button type="button" class="dossier-tab" role="tab" aria-selected="${activeTab === 'repairs'}" data-act="dossier-tab" data-tab="repairs">03 維修紀錄 <span class="tab-badge${repairing ? ' is-alert' : ''}">${repairs.length}</span></button>
+            <button type="button" class="dossier-tab" role="tab" aria-selected="${activeTab === 'repairs'}" data-act="dossier-tab" data-tab="repairs">03 維修紀錄 ${repairTabBadge}</button>
           </div>
           ${tabBody}
         </div>
@@ -1442,9 +2032,37 @@ export function renderHourForm(state, extras) {
     .join('');
 
   const usedIds = new Set((draft.rows || []).map((r) => r.machineId));
-  const addable = machines.filter((m) => !usedIds.has(m.id));
-  const addOptions = addable
-    .map((item) => `<option value="${esc(item.id)}">${esc(item.code)} · ${esc(item.model)} (${esc(item.site)})</option>`)
+  const mPicker = extras.meterPicker || { q: '', type: '' };
+  const sortedMachines = machines.slice().sort((a, b) => a.code.localeCompare(b.code));
+  const pickerTypes = [
+    ['', '全部'],
+    ...(state.machineTypes || []).map((t) => [t.code, t.code]),
+  ]
+    .map(
+      ([code, label]) =>
+        `<button type="button" class="meter-type-pill${mPicker.type === code ? ' is-active' : ''}" data-act="meter-pick-type" data-type="${esc(code)}">${esc(label)}</button>`,
+    )
+    .join('');
+
+  const pickerPool = mPicker.type ? sortedMachines.filter((m) => m.type === mPicker.type) : sortedMachines;
+  const qNeedle = String(mPicker.q || '').trim().toLowerCase();
+  let pickerShown = 0;
+  const pickerItems = pickerPool
+    .map((m) => {
+      const t = typeOf(m.type, state);
+      const inQueue = usedIds.has(m.id);
+      const searchStr = `${m.code} ${m.manufacturer} ${m.model} ${m.site} ${m.company} ${t?.name || ''} ${t?.short || ''}`.toLowerCase();
+      const hide = Boolean(qNeedle && !searchStr.includes(qNeedle));
+      if (!hide) pickerShown += 1;
+      return `<button type="button" class="meter-add-item${inQueue ? ' is-added' : ''}" data-act="add-meter" data-id="${esc(m.id)}" data-search="${esc(searchStr)}"${hide ? ' hidden' : ''}${inQueue ? ' disabled' : ''}>
+        <span class="meter-add-code">${esc(m.code)}</span>
+        <span class="meter-add-info">
+          <strong>${esc(m.model || m.manufacturer || '—')}</strong>
+          <small>${esc(m.site)} · ${num(meterFace(m))} h</small>
+        </span>
+        <span class="meter-add-state">${inQueue ? '已加入' : '+ 加入'}</span>
+      </button>`;
+    })
     .join('');
 
   const rows = (draft.rows.length ? draft.rows : [{ machineId: machines[0].id, reading: '' }])
@@ -1458,13 +2076,13 @@ export function renderHourForm(state, extras) {
         ? '<span class="ef-state is-alert">換新錶</span><small>讀數低於上次，已視為換新錶。</small>'
         : '';
       return `<tr data-meter-row data-previous="${previous}" data-cumulative="${cumulative}">
-      <td><span class="ef-tag">${esc(machine.code)}</span><input type="hidden" data-meter-machine value="${esc(machine.id)}"></td>
-      <td>${esc(machine.model || machine.manufacturer || '—')} <small class="ef-field">(${esc(machine.site)})</small></td>
-      <td class="ef-field">${num(previous)}</td>
-      <td><label class="meter-now"><input type="number" min="0" step="any" data-meter-reading value="${esc(reading)}" placeholder="> ${previous}" aria-label="本次讀數"></label>${flag}</td>
-      <td class="ef-field" data-meter-run>${punch ? `${num(punch.run)} 小時` : '—'}</td>
-      <td class="ef-field" data-meter-sum>${punch ? num(punch.cumulative) : '—'}</td>
-      <td><button class="ef-btn small" type="button" data-act="remove-meter" data-index="${index}">移除</button></td>
+      <td class="meter-col-code"><a class="ef-tag" href="#/machines/${esc(machine.code)}">${esc(machine.code)}</a><input type="hidden" data-meter-machine value="${esc(machine.id)}"></td>
+      <td class="meter-col-model"><strong>${esc(machine.manufacturer)} ${esc(machine.model || '—')}</strong><small>${esc(machine.site)} · ${esc(machine.company)}</small></td>
+      <td class="num ef-field">${num(previous)}</td>
+      <td class="meter-col-input"><label class="meter-now"><input type="number" min="0" step="any" data-meter-reading value="${esc(reading)}" placeholder="> ${previous}" aria-label="本次讀數"></label>${flag}</td>
+      <td class="num ef-field" data-meter-run>${punch ? `<span class="hour-delta-pill">+${num(punch.run)} h</span>` : '—'}</td>
+      <td class="num ef-field" data-meter-sum>${punch ? `${num(punch.cumulative)} h` : '—'}</td>
+      <td class="meter-col-act"><button class="meter-rm-btn" type="button" data-act="remove-meter" data-index="${index}" aria-label="移除 ${esc(machine.code)}" title="移除">×</button></td>
     </tr>`;
     })
     .join('');
@@ -1480,7 +2098,7 @@ export function renderHourForm(state, extras) {
   const engineMap = new Map((state.engines || []).map((e) => [e.id, e.code]));
   const historyRows = recentLogs
     .map(
-      (h) => `<tr>
+      (h) => `<tr data-href="#/machines/${esc(h.machineCode)}">
       <td>${esc(fmtDate(h.date))}</td>
       <td><a class="ef-tag" href="#/machines/${esc(h.machineCode)}">${esc(h.machineCode)}</a></td>
       <td class="num">${num(h.previous)}</td>
@@ -1493,37 +2111,63 @@ export function renderHourForm(state, extras) {
     .join('');
 
   return `${head('機鐘打卡中心', 'Meter & Runtime Logs', `全機隊共 ${machines.length} 台可打卡 · 自動同步掛載引擎時數`)}
-    <section class="ef-panel hud-corner"><form class="ef-form stack" id="meter-form">
+    <section class="ef-panel hud-corner meter-panel"><form class="ef-form stack" id="meter-form">
       ${extras.notice || ''}
-      <div class="grid-2">
-        <label class="field"><span>打卡日期</span><input name="date" type="date" value="${esc(draft.date || today())}" required></label>
-        <div class="field">
-          <span>快速批次載入（免逐台新增）</span>
+      <div class="meter-date-row">
+        <label class="field meter-date-field"><span>打卡日期</span><input name="date" type="date" value="${esc(draft.date || today())}" required></label>
+        <p class="ef-lede" style="margin:0">可於下方左側搜尋單台加入，或於右側依地盤／公司一鍵批次載入至打卡清單。</p>
+      </div>
+
+      <div class="meter-add-row">
+        <section class="meter-picker-panel" aria-label="快速加入機械">
+          <div class="meter-picker-head">
+            <strong>快速加入機械</strong>
+            <span class="ef-field" id="meter-pick-count">顯示 ${pickerShown} 台</span>
+          </div>
+          <input type="search" class="repair-search-input" data-meter-search value="${esc(mPicker.q || '')}" placeholder="搜尋編號、型號、地盤（如 CC02、啟德）..." aria-label="搜尋要加入的機械">
+          <div class="meter-type-strip" role="group" aria-label="按機種篩選">${pickerTypes}</div>
+          <div class="meter-picker-list">${pickerItems}</div>
+          <p class="ef-empty" id="meter-pick-empty" style="margin:0.35rem 0 0"${pickerShown > 0 ? ' hidden' : ''}>找不到符合條件的機械。</p>
+        </section>
+
+        <aside class="meter-batch-panel" aria-label="快速批次載入">
+          <div class="meter-picker-head">
+            <strong>快速批次載入（免逐台新增）</strong>
+          </div>
           <div class="batch-strip">
             <select data-batch-site aria-label="按地盤批次載入">
               <option value="">按地盤載入（全 ${siteCounts.size} 區）...</option>
               ${siteOptions}
             </select>
-            ${COMPANIES.map((c) => `<button type="button" class="ef-chip" data-act="batch-meter" data-company="${esc(c)}">${esc(c)}</button>`).join('')}
-            <button type="button" class="ef-chip" data-act="batch-meter" data-scope="active">全部在場 (${machines.filter((m) => m.status === '在場').length})</button>
+            <div class="batch-chips">
+              ${COMPANIES.map((c) => `<button type="button" class="ef-chip" data-act="batch-meter" data-company="${esc(c)}">${esc(c)}</button>`).join('')}
+              <button type="button" class="ef-chip" data-act="batch-meter" data-scope="active">全部運作中 (${machines.filter((m) => m.status === '運作中').length})</button>
+            </div>
+            ${total > 1 ? '<button type="button" class="dossier-sub-btn" data-act="clear-meter">重設打卡清單</button>' : ''}
           </div>
+        </aside>
+      </div>
+
+      <div class="meter-sheet">
+        <div class="meter-sheet-head">
+          <div>
+            <strong>本次打卡清單 (${total} 台)</strong>
+            <small>僅提交已填寫「本次讀數」的列；未填寫的空白列會自動略過。</small>
+          </div>
+          <span class="meter-progress-pill">已填寫 ${filled} / ${total}</span>
+        </div>
+        <div class="meter-scroll"><table class="meter-table">
+          <thead><tr><th>設備編號</th><th>型號與地盤</th><th class="num">上次讀數</th><th>本次讀數</th><th class="num">運行時數</th><th class="num">最新累計</th><th></th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table></div>
+        <div class="meter-foot">
+          <span class="ef-field">已填寫 ${filled} / ${total} 列設備</span>
+          <span class="ef-actions">
+            <button class="ef-btn small" type="button" data-act="export-csv" data-kind="hours">匯出打卡紀錄 (.csv)</button>
+            <button class="ef-btn small dossier-act-dark" type="button" data-act="save-meter">確認提交機鐘</button>
+          </span>
         </div>
       </div>
-      <p class="ef-lede" style="margin-top:0">僅會提交已填寫「本次讀數」的列；未填寫的空白列會自動略過。表頭已固定，捲動列表即可快速填寫。</p>
-      <div class="meter-scroll"><table class="meter-table">
-        <thead><tr><th>設備編號</th><th>型號與地盤</th><th>上次讀數</th><th>本次讀數</th><th>運行時數</th><th>最新累計</th><th></th></tr></thead>
-        <tbody>${rows}</tbody>
-      </table></div>
-      <div class="meter-add-bar">
-        ${addOptions ? `<select id="add-meter-select" aria-label="選擇要加入的機械">${addOptions}</select><button class="ef-btn small" type="button" data-act="add-meter">+ 加入此設備</button>` : '<span class="ef-field">全部機械已在打卡清單中</span>'}
-      </div>
-      <p class="meter-foot">
-        <span class="ef-field">已填寫 ${filled} / ${total} 列設備</span>
-        <span class="ef-actions">
-          <button class="ef-btn" type="button" data-act="export-csv" data-kind="hours">匯出打卡紀錄 (.csv)</button>
-          <button class="ef-btn go" type="button" data-act="save-meter">確認提交機鐘</button>
-        </span>
-      </p>
     </form></section>
 
     <h2 class="ef-group-head"><span>近期機鐘打卡履歷</span><span class="ef-field">共 ${(state.hourLogs || []).length} 筆</span></h2>
@@ -1704,27 +2348,144 @@ function renderRepairForm(state, extras) {
       .join('');
     body = `<p class="ef-lede">請選擇這次維修或保養的目標設備類型。</p><div class="kind-grid">${cards}</div>`;
   } else if (step === 2) {
-    const continues = openRepairs
+    const pickingEngine = draft.assetKind === 'engine';
+    const picker = extras.repairPicker || { q: '', type: '', site: '' };
+    const selectedId = continuing
+      ? pickingEngine
+        ? repair?.engineId
+        : repair?.machineId
+      : pickingEngine
+        ? draft.engineId || state.engines?.[0]?.id || ''
+        : draft.machineId || state.machines?.[0]?.id || '';
+    const matchedOpen = selectedId
+      ? openRepairs.filter((item) => (pickingEngine ? item.assetKind === 'engine' && item.engineId === selectedId : item.assetKind !== 'engine' && item.machineId === selectedId))
+      : [];
+    const continues = matchedOpen
       .map((item) => {
         const subject = repairSubject(state, item);
         const on = continuing && draft.repairId === item.id;
         return `<button type="button" class="ef-chip${on ? ' is-active' : ''}" aria-pressed="${on}" data-act="continue-repair" data-id="${esc(item.id)}">續做 ${esc(item.number)} · ${esc(subject.code)}</button>`;
       })
       .join('');
-    const pickingEngine = draft.assetKind === 'engine';
-    const options = pickingEngine
-      ? (state.engines || [])
-          .map((item) => `<option value="${esc(item.id)}"${item.id === draft.engineId && !draft.repairId ? ' selected' : ''}>${esc(item.code)} ${esc(item.manufacturer)} ${esc(item.model)}</option>`)
-          .join('')
-      : state.machines
-          .map((item) => `<option value="${esc(item.id)}"${item.id === draft.machineId && !draft.repairId ? ' selected' : ''}>${esc(item.code)} ${esc(typeOf(item.type, state)?.name || '')} (${esc(item.site)})</option>`)
-          .join('');
+
     const selectName = pickingEngine ? 'engineId' : 'machineId';
-    const selectLabel = pickingEngine ? '新開工單：選擇引擎' : '新開工單：選擇機械';
-    body = `${continues ? `<div class="filters" role="group" aria-label="未完成維修"><span class="filter-label">// 接續未完成工單：</span>${continues}</div>` : '<p class="ef-empty">現時沒有未完成的維修，下方可直接新開工單。</p>'}
-      <label class="field"><span>${selectLabel}</span><select name="${selectName}" ${continuing ? 'disabled' : ''}>${options}</select>
-      <small>如點選上方「續做」，本次紀錄將附加於既有工單之下。</small></label>
-      ${continuing ? '<p class="ef-actions"><button class="ef-btn small" type="button" data-act="new-repair">改為新開一張工單</button></p>' : ''}`;
+    const openByAsset = new Set(
+      openRepairs.map((r) => (r.assetKind === 'engine' ? `e:${r.engineId}` : `m:${r.machineId}`)),
+    );
+
+    let selectedSummary = '尚未選擇設備';
+    let filterBar = '';
+    let cardsHtml = '';
+    let totalPoolCount = 0;
+    let shownCount = 0;
+
+    if (pickingEngine) {
+      const engines = (state.engines || []).slice().sort((a, b) => a.code.localeCompare(b.code));
+      const picked = engines.find((e) => e.id === selectedId);
+      if (picked) {
+        const host = state.machines.find((m) => m.id === picked.mountedMachineId);
+        selectedSummary = `<span class="dossier-engine-badge">${esc(picked.code)}</span> <strong>${esc(picked.manufacturer)} ${esc(picked.model)}</strong> <span class="ef-field">· ${host ? `掛載於 ${esc(host.code)}` : '庫存待命'} · S/N ${esc(picked.serial)}</span>`;
+      }
+      const qNeedle = String(picker.q || '').trim().toLowerCase();
+      totalPoolCount = engines.length;
+      cardsHtml = engines
+        .map((e) => {
+          const host = state.machines.find((m) => m.id === e.mountedMachineId);
+          const hasOpen = openByAsset.has(`e:${e.id}`);
+          const searchStr = `${e.code} ${e.manufacturer} ${e.model} ${e.serial} ${host?.code || '庫存'}`.toLowerCase();
+          const hide = Boolean(qNeedle && !searchStr.includes(qNeedle));
+          if (!hide) shownCount += 1;
+          const on = e.id === selectedId;
+          return `<button type="button" class="repair-pick-card${on ? ' is-selected' : ''}" data-act="repair-pick-asset" data-kind="engine" data-id="${esc(e.id)}" data-search="${esc(searchStr)}"${hide ? ' hidden' : ''}${continuing ? ' disabled' : ''}>
+            <div class="repair-pick-head">
+              <span class="repair-pick-code">${esc(e.code)}</span>
+              ${hasOpen ? '<span class="repair-pick-open">未完成工單</span>' : ''}
+            </div>
+            <strong class="repair-pick-model">${esc(e.manufacturer)} ${esc(e.model)}</strong>
+            <span class="repair-pick-meta">${host ? `掛載於 ${esc(host.code)}` : '庫存待命'} · ${num(e.hours)} h</span>
+          </button>`;
+        })
+        .join('');
+    } else {
+      const machines = state.machines.slice().sort((a, b) => a.code.localeCompare(b.code));
+      const picked = machines.find((m) => m.id === selectedId);
+      if (picked) {
+        const pt = typeOf(picked.type, state);
+        selectedSummary = `<span class="dossier-engine-badge">${esc(picked.code)}</span> <strong>${esc(picked.manufacturer)} ${esc(picked.model)}</strong> <span class="ef-field">· ${esc(pt?.short || picked.type)} · ${esc(picked.site)} · ${esc(picked.company)}</span>`;
+      }
+      const sites = [...new Set(machines.map((m) => m.site).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-Hant'));
+      const siteOptions = [`<option value="">全部地盤 (${sites.length})</option>`, ...sites.map((s) => `<option value="${esc(s)}"${picker.site === s ? ' selected' : ''}>${esc(s)}</option>`)].join('');
+      const downCount = machines.filter((m) => m.status === '維修中' || openByAsset.has(`m:${m.id}`)).length;
+      const typeChips = [
+        ['', `全部 (${machines.length})`],
+        ['__DOWN__', `維修中 (${downCount})`],
+        ...(state.machineTypes || []).map((t) => [t.code, `${t.code} ${t.short} (${machines.filter((m) => m.type === t.code).length})`]),
+      ]
+        .map(
+          ([code, text]) =>
+            `<button type="button" class="ef-chip${picker.type === code ? ' is-active' : ''}" data-act="repair-pick-type" data-type="${esc(code)}">${esc(text)}</button>`,
+        )
+        .join('');
+
+      filterBar = `<div class="repair-picker-filters">
+        <div class="repair-picker-row">
+          <input type="search" class="repair-search-input" data-repair-search value="${esc(picker.q || '')}" placeholder="搜尋機械編號、廠商、型號、地盤、序列號（如 CC01、啟德）..." aria-label="搜尋機械">
+          <select class="repair-site-select" data-repair-site aria-label="按地盤篩選">${siteOptions}</select>
+        </div>
+        <div class="repair-type-chips" role="group" aria-label="按機種快速篩選">${typeChips}</div>
+      </div>`;
+
+      const filtered = machines.filter((m) => {
+        if (picker.site && m.site !== picker.site) return false;
+        if (picker.type === '__DOWN__') return m.status === '維修中' || openByAsset.has(`m:${m.id}`);
+        if (picker.type && m.type !== picker.type) return false;
+        return true;
+      });
+      totalPoolCount = filtered.length;
+      const qNeedle = String(picker.q || '').trim().toLowerCase();
+      cardsHtml = filtered
+        .map((m) => {
+          const t = typeOf(m.type, state);
+          const hasOpen = openByAsset.has(`m:${m.id}`);
+          const searchStr = `${m.code} ${m.manufacturer} ${m.model} ${m.site} ${m.company} ${m.serial} ${t?.name || ''} ${t?.short || ''}`.toLowerCase();
+          const hide = Boolean(qNeedle && !searchStr.includes(qNeedle));
+          if (!hide) shownCount += 1;
+          const on = m.id === selectedId;
+          return `<button type="button" class="repair-pick-card${on ? ' is-selected' : ''}" data-act="repair-pick-asset" data-kind="machine" data-id="${esc(m.id)}" data-search="${esc(searchStr)}"${hide ? ' hidden' : ''}${continuing ? ' disabled' : ''}>
+            <div class="repair-pick-head">
+              <span class="repair-pick-code">${esc(m.code)}</span>
+              ${hasOpen ? '<span class="repair-pick-open">未完成工單</span>' : `<span class="repair-pick-status ${m.status === '維修中' ? 'is-warn' : ''}">${esc(m.status)}</span>`}
+            </div>
+            <strong class="repair-pick-model">${esc(m.manufacturer)} ${esc(m.model)}</strong>
+            <span class="repair-pick-meta">${esc(m.site)} · ${esc(m.company)}</span>
+          </button>`;
+        })
+        .join('');
+    }
+
+    const searchInputForEngine = pickingEngine
+      ? `<div class="repair-picker-filters"><input type="search" class="repair-search-input" data-repair-search value="${esc(picker.q || '')}" placeholder="搜尋引擎編號、型號、宿主機械（如 EN02、CC02）..." aria-label="搜尋引擎"></div>`
+      : '';
+
+    body = `<input type="hidden" name="${selectName}" value="${esc(selectedId)}">
+      <div class="repair-selected-bar">
+        <div class="repair-selected-main">
+          <span class="ef-eyebrow slash">Selected Asset // 已選目標</span>
+          <div class="repair-selected-info">${selectedSummary}</div>
+          <small class="repair-selected-hint">${matchedOpen.length ? '此設備目前有未完成工單，可點選下方「續做」附加於既有工單，或直接按「下一步」新開工單。' : '此設備目前沒有未完成工單，可直接按「下一步」新開工單。'}</small>
+        </div>
+        ${continuing ? '<button class="ef-btn small" type="button" data-act="new-repair">改為新開一張工單</button>' : ''}
+      </div>
+      ${continues ? `<div class="filters" role="group" aria-label="未完成維修"><span class="filter-label">// 此設備未完成工單：</span>${continues}</div>` : ''}
+      <div class="repair-picker-box${continuing ? ' is-locked' : ''}">
+        <div class="repair-picker-top">
+          <strong>${pickingEngine ? '選擇目標引擎' : '快速選擇目標機械'}</strong>
+          <span class="ef-field" id="repair-pick-count">顯示 ${shownCount} / ${totalPoolCount} 台</span>
+        </div>
+        ${filterBar || searchInputForEngine}
+        <div class="repair-picker-grid">${cardsHtml}</div>
+        <p class="ef-empty" id="repair-pick-empty" style="margin:0.5rem 0 0"${shownCount > 0 ? ' hidden' : ''}>找不到符合條件的設備，請調整搜尋關鍵字或篩選條件。</p>
+      </div>`;
   } else {
     const types = REPAIR_TYPES.map((item) => `<option${item === draft.type ? ' selected' : ''}>${esc(item)}</option>`).join('');
     const parts = (draft.parts.length ? draft.parts : [{ name: '', qty: '1', partNo: '' }]).map((part, index) => partRow(part, index)).join('');
@@ -1874,7 +2635,7 @@ function renderMapPage(state, query = {}, extras = {}) {
           <span class="ef-tag${site.alerts ? ' is-current' : ''}">${site.count} 台</span>
         </div>
         <div class="ef-progress" aria-hidden="true" style="--p:${share.toFixed(2)}">
-          <span class="ef-field">在場 ${site.active} · 維修 ${site.repairing}</span>
+          <span class="ef-field">運作中 ${site.active} · 維修 ${site.repairing}</span>
           <span class="ef-field">${site.alerts ? `預警 ${site.alerts}` : '正常'}</span>
           <i></i>
         </div>
@@ -1897,7 +2658,7 @@ function renderMapPage(state, query = {}, extras = {}) {
         <span class="filter-label">// 快速篩選：</span>
         <button type="button" class="ef-chip${!mstatus ? ' is-active' : ''}" data-act="filter" data-key="mstatus" data-value="">全部 <span class="n">${state.machines.length}</span></button>
         <button type="button" class="ef-chip${mstatus === 'alert' ? ' is-active' : ''}" data-act="filter" data-key="mstatus" data-value="alert">需關注預警 <span class="n">${alertCount}</span></button>
-        <button type="button" class="ef-chip${mstatus === '在場' ? ' is-active' : ''}" data-act="filter" data-key="mstatus" data-value="在場">在場 <span class="n">${state.machines.filter((m) => m.status === '在場').length}</span></button>
+        <button type="button" class="ef-chip${mstatus === '運作中' ? ' is-active' : ''}" data-act="filter" data-key="mstatus" data-value="運作中">運作中 <span class="n">${state.machines.filter((m) => m.status === '運作中').length}</span></button>
         <button type="button" class="ef-chip${mstatus === '維修中' ? ' is-active' : ''}" data-act="filter" data-key="mstatus" data-value="維修中">維修中 <span class="n">${state.machines.filter((m) => m.status === '維修中').length}</span></button>
       </div>
       <div class="mode-toggle" role="group" aria-label="地圖圖層模式">
@@ -1949,7 +2710,7 @@ export function renderSiteMapCard(site, state = getState()) {
 
   return `<p class="ef-eyebrow slash">Sector Hub // ${esc(site.zone)}</p>
     <h2 style="margin-bottom:0.25rem">${esc(site.name)} <span class="ef-tag is-current">${site.count} 台</span></h2>
-    <p class="ef-field" style="margin:0 0 0.75rem">GPS ${site.lat.toFixed(4)}, ${site.lng.toFixed(4)} · 在場 ${site.active} 台 · 維修 ${site.repairing} 台</p>
+    <p class="ef-field" style="margin:0 0 0.75rem">GPS ${site.lat.toFixed(4)}, ${site.lng.toFixed(4)} · 運作中 ${site.active} 台 · 維修 ${site.repairing} 台</p>
     <div class="ef-progress" aria-hidden="true" style="--p:${share.toFixed(2)}; margin-bottom:0.75rem">
       <span class="ef-eyebrow">工區妥善率</span>
       <span class="ef-field">${Math.round(share * 100)}%</span>
@@ -2110,17 +2871,209 @@ function renderDocForm(state, doc, extras) {
 }
 
 function renderDept(state) {
-  const tree = orgTree(state.people, '', '');
-  return `${head('部門組織架構', 'Organization Matrix', `機械部編制共 ${state.people.length} 人`)}
-    <div class="lede-row">
-      <p class="ef-lede">點選任何人員卡片可直接開啟人事資料編輯面板。</p>
-      <span class="ef-actions">
-        <a class="ef-btn" href="#/users?person=new">+ 登記新人員</a>
-        <button class="ef-btn go" type="button" data-act="open-vault">數據備份與報表中心</button>
-        <button class="ef-btn danger" type="button" data-act="reset-data">清除並恢復示例</button>
-      </span>
+  const people = state.people || [];
+  const counted = people.filter((p) => !p.excluded);
+  const byUnit = (div, unit) => people.filter((p) => p.division === div && p.unit === unit);
+
+  const execs = people.filter((p) => p.division === 'Executive');
+  const plantSup = byUnit('Management', 'Plant Supervision');
+  const mechEng = byUnit('Management', 'Mechanical Engineering');
+  const siteSup = byUnit('Site Operation', 'Site Supervision');
+
+  const orgGroups = state.orgGroups || [];
+  const depotUnits = orgGroups.filter((g) => g.division === 'Depot Operation');
+  const siteUnits = orgGroups.filter((g) => g.division === 'Site Operation');
+
+  const renderGroupedMgmtCard = (list, subtitle, codeTag) => {
+    const searchHay = list.map((p) => `${p.name} ${p.title} ${subtitle}`).join(' ').toLowerCase();
+    const nameBtns = list
+      .map(
+        (p) =>
+          `<button type="button" class="oc2-inline-person" data-act="select-person" data-id="${esc(p.id)}" data-org-node data-org-search="${esc(`${p.name} ${p.title} ${subtitle}`.toLowerCase())}" title="${esc(p.name)} · ${esc(p.title)}">${esc(p.name)}</button>`,
+      )
+      .join('<span class="oc2-slash"> / </span>');
+    return `<div class="oc2-mgmt-card" data-org-search="${esc(searchHay)}">
+      <div class="oc2-mgmt-names">${nameBtns}</div>
+      <div class="oc2-mgmt-sub">(${esc(subtitle)})</div>
+      <span class="oc2-code-pill">// ${esc(codeTag)}</span>
+    </div>`;
+  };
+
+  const renderCol = (div, u) => {
+    const members = byUnit(div, u.key);
+    const cards = members
+      .map((m) => {
+        const sText = `${m.name} ${m.title} ${u.label} ${u.key} ${m.company || ''}`.toLowerCase();
+        return `<button type="button" class="oc2-member-card${m.excluded ? ' is-excluded' : ''}" data-act="select-person" data-id="${esc(m.id)}" data-org-node data-org-search="${esc(sText)}" title="${esc(m.name)} · ${esc(m.title)}">
+          <strong>${esc(m.name)}</strong>
+          <span>${esc(m.title)}</span>
+        </button>`;
+      })
+      .join('');
+    return `<div class="oc2-col" data-org-branch>
+      <div class="oc2-col-head">
+        <span>${esc(u.label)}</span>
+        <button type="button" class="oc2-col-toggle" data-org-collapse title="摺疊／展開">[−]</button>
+      </div>
+      <div class="oc2-col-stack">${cards}</div>
+    </div>`;
+  };
+
+  const depotCount = people.filter((p) => p.division === 'Depot Operation').length;
+  const siteCount = people.filter((p) => p.division === 'Site Operation').length;
+  const mgmtCount = counted.filter((p) => p.division === 'Management').length;
+  const totalCounted = counted.length || 1;
+  const depotPct = ((counted.filter((p) => p.division === 'Depot Operation').length / totalCounted) * 100).toFixed(1);
+  const sitePct = ((counted.filter((p) => p.division === 'Site Operation').length / totalCounted) * 100).toFixed(1);
+  const mgmtPct = Math.max(0, 100 - Number(depotPct) - Number(sitePct)).toFixed(1);
+
+  const groupOrder = [
+    'Fitter & Foreman (Site)',
+    'Fitter & Foreman (Depot)',
+    'Electrician',
+    'Foreman (DT)',
+    'Rigger (BP Repair) & Labour',
+    'Welder (BP Repair)',
+    'Welder (SI Repair)',
+    'Management (Engineer, Supervisor & Admin)',
+    'Rigger (Lifting)',
+    'Crane Operator',
+    'Assistant Depot Supervisor',
+    'D.A',
+    'Driver',
+  ];
+  const groupCounts = new Map();
+  for (const p of counted) {
+    const key = p.group || 'Other';
+    groupCounts.set(key, (groupCounts.get(key) || 0) + 1);
+  }
+  const distRows = [
+    ...groupOrder.filter((k) => groupCounts.has(k)),
+    ...[...groupCounts.keys()].filter((k) => !groupOrder.includes(k)),
+  ]
+    .map((k) => `<li><span>${esc(k)}</span><b>${groupCounts.get(k)}</b></li>`)
+    .join('');
+
+  const execNode = execs[0];
+
+  return `<div class="oc2-shell" data-org-shell>
+    <header class="oc2-topbar">
+      <div class="oc2-brand">
+        <div class="oc2-brand-row">
+          <h1 tabindex="-1">部門組織架構</h1>
+          <span class="oc2-brand-en">// INTERACTIVE ORG CANVAS</span>
+        </div>
+        <span class="oc2-brand-sub">CKW MACHINERY LIMITED · UPDATED 2026/12/7</span>
+      </div>
+      <div class="oc2-controls">
+        <label class="oc2-search-box">
+          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          <input type="search" data-org-search-input placeholder="搜尋姓名或職位..." aria-label="搜尋姓名或職位">
+        </label>
+        <div class="oc2-zoom-pill" role="group" aria-label="縮放控制">
+          <button type="button" data-org-zoom="out" title="縮小">−</button>
+          <span data-org-zoom-pct>100%</span>
+          <button type="button" data-org-zoom="in" title="放大">+</button>
+          <button type="button" class="oc2-fit-btn" data-org-zoom="fit" title="全覽適配">全覽適配</button>
+        </div>
+        <button type="button" class="oc2-fs-btn" data-org-fullscreen title="全螢幕檢視">全螢幕</button>
+        <button type="button" class="oc2-fs-btn" data-act="open-org-groups" title="新增、改名或刪除組織小組">管理小組</button>
+        <a class="oc2-add-btn" href="#/users?person=new">+ 登記新人員</a>
+      </div>
+    </header>
+
+    <div class="oc2-stage-wrap">
+      <div class="oc2-stage" data-org-stage aria-label="部門組織架構互動畫布">
+        <div class="oc-world" data-org-world>
+          <div class="oc2-tree" data-org-tree>
+            <svg class="oc2-links" data-org-links aria-hidden="true"></svg>
+            <!-- Tier 1: Executive -->
+            <div class="oc2-tier-exec">
+              ${
+                execNode
+                  ? `<button type="button" class="oc2-exec-card" data-act="select-person" data-id="${esc(execNode.id)}" data-org-node data-org-search="${esc(`${execNode.name} ${execNode.title}`.toLowerCase())}">
+                      <div class="oc2-exec-main"><strong>${esc(execNode.name)}</strong> · Assistant General Manager</div>
+                      <div class="oc2-exec-sub">(Site Operation)</div>
+                      <span class="oc2-code-pill">// GM-01</span>
+                    </button>`
+                  : ''
+              }
+            </div>
+
+            <!-- Tier 2: Management Pair -->
+            <div class="oc2-tier-mgmt">
+              ${renderGroupedMgmtCard(plantSup, 'Plant Supervision', 'SUPV-A')}
+              ${renderGroupedMgmtCard(mechEng, 'Mechanical Engineering', 'ENG-M')}
+            </div>
+
+            <!-- Tier 3: Depot Operation Box & Site Operation Box -->
+            <div class="oc2-tier-ops">
+              <section class="oc2-op-box is-depot" data-org-branch>
+                <header class="oc2-op-head">
+                  <span>DEPOT OPERATION (${depotCount})</span>
+                  <button type="button" class="oc2-op-toggle" data-org-collapse title="收合／展開 Depot Operation">−</button>
+                </header>
+                <div class="oc2-op-body">
+                  <div class="oc2-bus-cols is-depot-cols">
+                    ${depotUnits.map((u) => renderCol('Depot Operation', u)).join('')}
+                  </div>
+                </div>
+              </section>
+
+              <section class="oc2-op-box is-site" data-org-branch>
+                <header class="oc2-op-head">
+                  <span>SITE OPERATION (${siteCount})</span>
+                  <button type="button" class="oc2-op-toggle" data-org-collapse title="收合／展開 Site Operation">−</button>
+                </header>
+                <div class="oc2-op-body is-site-body">
+                  ${
+                    siteSup[0]
+                      ? `<div class="oc2-site-lead-wrap">
+                          <button type="button" class="oc2-site-lead-card" data-act="select-person" data-id="${esc(siteSup[0].id)}" data-org-node data-org-search="${esc(`${siteSup[0].name} ${siteSup[0].title}`.toLowerCase())}">
+                            <strong>${esc(siteSup[0].name)}</strong>
+                            <span>${esc(siteSup[0].title)}</span>
+                          </button>
+                        </div>`
+                      : ''
+                  }
+                  <div class="oc2-bus-cols is-site-cols">
+                    ${siteUnits.map((u) => renderCol('Site Operation', u)).join('')}
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+        </div>
+
+        <!-- Floating Bottom-Left HUD: Chamfered Headcount Card -->
+        <aside class="oc2-hud-dist is-collapsed" data-org-dist>
+          <div class="oc2-hud-top">
+            <span class="oc2-hud-title">人數分佈 // 總人數 <b>${counted.length}</b></span>
+            <button type="button" class="oc2-hud-btn" data-org-dist-toggle title="展開／收合 13 類明細">明細 +</button>
+          </div>
+          <div class="oc2-hud-bar" aria-hidden="true">
+            <i class="is-depot" style="width:${depotPct}%"></i>
+            <i class="is-site" style="width:${sitePct}%"></i>
+            <i class="is-mgmt" style="width:${mgmtPct}%"></i>
+          </div>
+          <div class="oc2-hud-legend">
+            <span><i class="dot is-depot"></i>DEPOT: ${counted.filter((p) => p.division === 'Depot Operation').length}</span>
+            <span><i class="dot is-site"></i>SITE: ${counted.filter((p) => p.division === 'Site Operation').length}</span>
+            <span><i class="dot is-mgmt"></i>MGMT: ${mgmtCount}</span>
+          </div>
+          <ul class="oc2-hud-detail">${distRows}</ul>
+        </aside>
+
+        <!-- Floating Bottom-Right HUD: Mini-Map -->
+        <aside class="oc2-minimap" data-org-minimap aria-label="組織圖小地圖">
+          <div class="oc2-minimap-canvas" data-org-minimap-canvas>
+            <div class="oc-minimap-blocks" data-org-minimap-blocks></div>
+            <div class="oc2-minimap-view" data-org-minimap-view></div>
+          </div>
+        </aside>
+      </div>
     </div>
-    <div class="org-wrap">${tree || '<p class="ef-empty">還沒有人員。到用戶管理登記第一位之後，架構圖會出現。</p>'}</div>`;
+  </div>`;
 }
 
 function renderUsers(state, query, extras) {
@@ -2179,12 +3132,29 @@ function personForm(state, person, extras) {
   const companies = [`<option value="">本部直屬（不指定下屬公司）</option>`]
     .concat(COMPANIES.map((item) => `<option value="${esc(item)}"${company === item ? ' selected' : ''}>${esc(item)}</option>`))
     .join('');
+  const orgSlots = [
+    ['Executive|Management', '高層管理 (AGM)'],
+    ['Management|Plant Supervision', '管理層 · Plant Supervision (機械督導)'],
+    ['Management|Mechanical Engineering', '管理層 · Mechanical Engineering (機械工程師)'],
+    ...(state.orgGroups || [])
+      .filter((g) => g.division === 'Depot Operation')
+      .map((g) => [`Depot Operation|${g.key}`, `Depot Operation · ${g.label}`]),
+    ['Site Operation|Site Supervision', 'Site Operation · 地盤主管'],
+    ...(state.orgGroups || [])
+      .filter((g) => g.division === 'Site Operation')
+      .map((g) => [`Site Operation|${g.key}`, `Site Operation · ${g.label}`]),
+  ];
+  const currentSlot = pick('orgSlot', person?.division && person?.unit ? `${person.division}|${person.unit}` : 'Depot Operation|BorePile / DTH Plant');
+  const slotOptions = orgSlots
+    .map(([val, label]) => `<option value="${esc(val)}"${currentSlot === val ? ' selected' : ''}>${esc(label)}</option>`)
+    .join('');
   return `<p class="ef-eyebrow slash">${person ? 'Edit Personnel' : 'New Personnel'}</p>
     <h2>${person ? `編輯人員 · ${esc(person.name)}` : '登記新人員'}</h2>
     <form class="ef-form stack" id="person-form">
       ${extras.notice || ''}
       ${field('姓名', 'name', pick('name'))}
       ${field('職位名稱', 'title', pick('title'))}
+      <label class="field"><span>組織圖所屬小組</span><select name="orgSlot">${slotOptions}</select></label>
       <label class="field"><span>職能崗位</span><select name="role">${roles}</select></label>
       <label class="field"><span>直屬上司</span><select name="reportsTo">${bossOptions}</select></label>
       <label class="field"><span>駐點／所屬公司</span><select name="company">${companies}</select></label>
@@ -2192,7 +3162,7 @@ function personForm(state, person, extras) {
       <p class="ef-actions">
         <button class="ef-btn go" type="button" data-act="save-person" data-id="${esc(person?.id || '')}">保存資料</button>
         ${person ? `<button class="ef-btn danger" type="button" data-act="delete-person" data-id="${esc(person.id)}">刪除人員</button>` : ''}
-        <a class="ef-btn" href="#/users">取消</a>
+        <a class="ef-btn" href="#/dept">返回組織圖</a>
       </p>
     </form>`;
 }
@@ -2464,7 +3434,8 @@ function latestDate(repair) {
 
 function stateClass(status) {
   if (status === '維修中') return 'is-alert';
-  if (status === '停用') return 'is-hidden';
+  if (status === '停用') return 'is-danger';
+  if (status === '運作中') return 'is-ok';
   if (status === '調遷') return 'is-draft';
   return '';
 }
@@ -2478,4 +3449,51 @@ export function machineNeedsLook(state, machine) {
   return (state.certificates || []).some(
     (cert) => cert.machineId === machine.id && ['due', 'expired'].includes(certTiming(cert).state),
   );
+}
+
+
+export function renderOrgGroupsDialog(state) {
+  const groups = state.orgGroups || [];
+  const people = state.people || [];
+
+  const renderDivisionBlock = (division, titleZh) => {
+    const items = groups.filter((g) => g.division === division);
+    const rows = items
+      .map((g) => {
+        const count = people.filter((p) => p.division === division && p.unit === g.key).length;
+        return `<li class="org-grp-row">
+          <input type="text" value="${esc(g.label)}" data-org-group-input="${esc(g.id)}" aria-label="小組名稱">
+          <span class="ef-field org-grp-cnt">${count} 人</span>
+          <button type="button" class="ef-btn small" data-act="rename-org-group" data-id="${esc(g.id)}">改名</button>
+          <button type="button" class="ef-btn small danger" data-act="delete-org-group" data-id="${esc(g.id)}"${items.length <= 1 ? ' disabled title="每個分部至少保留一個小組"' : ''}>刪除</button>
+        </li>`;
+      })
+      .join('');
+    return `<div class="org-grp-section">
+      <p class="ef-eyebrow slash">${esc(division)} // ${esc(titleZh)} (${items.length} 組)</p>
+      <ul class="org-grp-list">${rows}</ul>
+    </div>`;
+  };
+
+  return `<div class="ef-panel org-grp-mgr">
+    <p class="ef-eyebrow slash">Organization Units Manager</p>
+    <h2>管理組織圖小組</h2>
+    <p class="ef-lede" style="margin:0.2rem 0 0.85rem">可直接在這裡新增、改名或刪除小組，系統會自動同步更新組織圖與人員編輯選單。</p>
+
+    <div class="org-grp-add">
+      <select id="new-org-group-div" aria-label="選擇所屬分部">
+        <option value="Depot Operation">Depot Operation（工場及後勤）</option>
+        <option value="Site Operation">Site Operation（地盤運作）</option>
+      </select>
+      <input type="text" id="new-org-group-name" placeholder="輸入新小組名稱（如：焊接組、物流部）..." aria-label="新小組名稱">
+      <button type="button" class="ef-btn go small" data-act="add-org-group">+ 新增小組</button>
+    </div>
+
+    ${renderDivisionBlock('Depot Operation', '工場及後勤')}
+    ${renderDivisionBlock('Site Operation', '地盤運作')}
+
+    <p class="ef-actions" style="margin-top:0.9rem">
+      <button class="ef-btn" type="button" data-close>完成並關閉</button>
+    </p>
+  </div>`;
 }

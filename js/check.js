@@ -119,8 +119,8 @@ test('fleet seed generates 100+ machines across 10 types and groups cleanly by H
     removeItem(k) { this._m.delete(k); },
   };
   const state = initStore();
-  assert.equal(state.machines.length >= 120, true, `Expected >= 120 machines, got ${state.machines.length}`);
-  assert.equal(state.machineTypes.length, 10);
+  assert.equal(state.machines.length >= 300, true, `Expected >= 300 real machines, got ${state.machines.length}`);
+  assert.equal(state.machineTypes.length, 36);
   const sites = groupMachinesBySite(state, state.machines);
   assert.equal(sites.length >= 15, true, `Expected >= 15 active HK sites, got ${sites.length}`);
   const summed = sites.reduce((acc, s) => acc + s.count, 0);
@@ -136,18 +136,23 @@ test('fleet seed generates 100+ machines across 10 types and groups cleanly by H
   assert.equal(siteCardHtml.includes(`${sites[0].count} 台`), true);
 
   const fleetHtml = renderRoute({ path: '/fleet', parts: ['fleet'], query: {} }, { state, user: state.people[0] });
-  assert.equal(fleetHtml.includes('十大機種規模分佈'), true);
+  assert.equal(fleetHtml.includes('先選公司再看所屬機械'), true);
+  assert.equal(fleetHtml.includes('機種規模分佈'), true);
   assert.equal(fleetHtml.includes('高時數重點監控機組 Top 14'), true);
+  const fleetSiHtml = renderRoute({ path: '/fleet', parts: ['fleet'], query: { company: '永峰' } }, { state, user: state.people[0] });
+  assert.equal(fleetSiHtml.includes('永峰 所屬機種明細'), true);
 
-  const ccSpecsHtml = renderRoute({ path: '/machines/CC01', parts: ['machines', 'CC01'], query: {} }, { state, user: state.people[0], dossierTab: 'specs' });
+  const ccSpecsHtml = renderRoute({ path: '/machines/CC26', parts: ['machines', 'CC26'], query: {} }, { state, user: state.people[0], dossierTab: 'specs' });
   assert.equal(ccSpecsHtml.includes('dossier-banner'), true);
   assert.equal(ccSpecsHtml.includes('ef-bars-slim'), true);
-  assert.equal(ccSpecsHtml.includes('01 規格與機鐘'), true);
+  assert.equal(ccSpecsHtml.includes('01 規格與數據'), true);
+  assert.equal(ccSpecsHtml.includes('通用數據與機械規格'), true);
 
-  const ccPapersHtml = renderRoute({ path: '/machines/CC01', parts: ['machines', 'CC01'], query: {} }, { state, user: state.people[0], dossierTab: 'papers' });
-  assert.equal(ccPapersHtml.includes('CKS2500 油路圖'), true);
+  const ccPapersHtml = renderRoute({ path: '/machines/CC26', parts: ['machines', 'CC26'], query: {} }, { state, user: state.people[0], dossierTab: 'papers' });
+  assert.equal(ccPapersHtml.includes('HS8130 油路圖'), true);
+  assert.equal(ccPapersHtml.includes('EPD-A-001741-2016'), true);
 
-  const ccLibHtml = renderRoute({ path: '/machines/CC01', parts: ['machines', 'CC01'], query: {} }, { state, user: state.people[0], dossierTab: 'library' });
+  const ccLibHtml = renderRoute({ path: '/machines/CC26', parts: ['machines', 'CC26'], query: {} }, { state, user: state.people[0], dossierTab: 'library' });
   assert.equal(ccLibHtml.includes('ef-group-head'), false);
   assert.equal(ccLibHtml.includes('現場圖片庫'), true);
 
@@ -164,12 +169,12 @@ test('fleet seed generates 100+ machines across 10 types and groups cleanly by H
   assert.equal(allMachinesP1.includes('pager-bar'), true);
   assert.equal((allMachinesP1.match(/data-search-row/g) || []).length, 24);
 
-  const allMachinesSearch = renderRoute({ path: '/machines', parts: ['machines'], query: { view: 'all' } }, { state, user: state.people[0], routeQuery: { view: 'all' }, q: 'GEN12' });
-  assert.equal(allMachinesSearch.includes('GEN12'), true);
+  const allMachinesSearch = renderRoute({ path: '/machines', parts: ['machines'], query: { view: 'all' } }, { state, user: state.people[0], routeQuery: { view: 'all' }, q: 'GE38' });
+  assert.equal(allMachinesSearch.includes('GE38'), true);
 
   const hoursHtml = renderRoute({ path: '/hours', parts: ['hours'], query: {} }, { state, user: state.people[0], meterDraft: { date: '2026-12-16', rows: [{ machineId: state.machines[0].id, reading: '' }] } });
   assert.equal(hoursHtml.includes('data-batch-site'), true);
-  assert.equal(hoursHtml.includes('id="add-meter-select"'), true);
+  assert.equal(hoursHtml.includes('data-meter-search'), true);
   assert.equal(hoursHtml.includes('type="hidden" data-meter-machine'), true);
 });
 
