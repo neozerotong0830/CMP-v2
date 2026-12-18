@@ -5878,3 +5878,281 @@ dialog#ask:has(.staff-picker-panel) {
   content: '✓ ';
   font-weight: 900;
 }
+
+
+/* ==========================================================================
+   Work Order Detail Page — Full-Width 2-Column Industrial Dossier (#/repairs/:id)
+   ========================================================================== */
+.wo-page {
+  display: flex;
+  flex-direction: column;
+  gap: 1.05rem;
+}
+
+.wo-banner {
+  padding: 1rem 1.25rem;
+}
+
+.wo-banner-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.85rem 1.25rem;
+}
+
+.wo-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.wo-title-row h1 {
+  margin: 0;
+  font-size: clamp(1.3rem, 2.2vw, 1.75rem);
+  font-weight: 900;
+  line-height: 1.15;
+}
+
+.wo-banner-sub {
+  margin: 0.35rem 0 0;
+  font-size: 0.84rem;
+  color: var(--ef-muted, #555);
+}
+
+.wo-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.wo-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(20rem, 1fr);
+  gap: 1.05rem;
+  align-items: start;
+}
+
+.wo-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.wo-section-title {
+  padding: 0.15rem 0;
+}
+
+.wo-session-card {
+  padding: 1rem 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.wo-session-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.85rem;
+  padding-bottom: 0.65rem;
+  border-bottom: 1px solid var(--ef-rule);
+}
+
+.wo-session-head-left,
+.wo-session-head-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.wo-session-head h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 800;
+}
+
+.wo-type-pill {
+  padding: 0.14rem 0.55rem;
+  border: 1px solid var(--ef-ink);
+  background: var(--ef-paper, #f4f4f0);
+  font-size: 0.74rem;
+  font-weight: 800;
+}
+
+.wo-session-meta {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.55rem;
+}
+
+.wo-meta-item {
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--ef-rule);
+  background: var(--ef-paper, #f4f4f0);
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.wo-meta-item span {
+  font-size: 0.7rem;
+  color: var(--ef-muted, #555);
+  font-weight: 700;
+}
+
+.wo-meta-item strong {
+  font-size: 0.88rem;
+  font-weight: 800;
+}
+
+.wo-ot-val {
+  display: inline-block;
+  width: fit-content;
+  padding: 0.04rem 0.4rem;
+  background: var(--ef-signal, #fffa00);
+  color: #111111;
+}
+
+.wo-session-notes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.wo-note-box {
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--ef-rule);
+  background: var(--ef-panel);
+}
+
+.wo-note-box p {
+  margin: 0.35rem 0 0;
+  font-size: 0.9rem;
+  line-height: 1.55;
+  color: var(--ef-ink);
+}
+
+.wo-session-parts {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding-top: 0.55rem;
+  border-top: 1px dashed var(--ef-rule);
+}
+
+.wo-parts-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.wo-part-chip {
+  padding: 0.28rem 0.6rem;
+  border: 1px solid var(--ef-rule);
+  background: var(--ef-paper, #f4f4f0);
+  font-size: 0.82rem;
+}
+
+.wo-part-chip small {
+  color: var(--ef-muted, #555);
+}
+
+.wo-muted {
+  font-size: 0.84rem;
+  color: var(--ef-muted, #666);
+}
+
+/* Right Telemetry Sidebar */
+.wo-side {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.wo-side-card {
+  padding: 0.95rem 1.05rem;
+  margin: 0;
+}
+
+.wo-side-card h2 {
+  margin-bottom: 0.65rem;
+}
+
+.wo-kpi-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.wo-kpi-box {
+  padding: 0.55rem 0.6rem;
+  border: 1px solid var(--ef-rule);
+  background: var(--ef-paper, #f4f4f0);
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.wo-kpi-box span {
+  font-size: 0.7rem;
+  color: var(--ef-muted, #555);
+  font-weight: 700;
+}
+
+.wo-kpi-box strong {
+  font-size: 0.96rem;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+
+.wo-kpi-box.is-ot {
+  background: color-mix(in srgb, var(--ef-signal, #fffa00) 55%, var(--ef-panel));
+  border-color: var(--ef-ink);
+}
+
+.wo-shift-bar {
+  display: flex;
+  height: 0.48rem;
+  margin-top: 0.65rem;
+  border: 1px solid var(--ef-ink);
+  background: var(--ef-panel);
+  overflow: hidden;
+}
+
+.wo-shift-bar i.is-reg {
+  background: var(--ef-ink);
+}
+
+.wo-shift-bar i.is-ot {
+  background: var(--ef-signal, #fffa00);
+}
+
+.wo-crew-row {
+  margin-top: 0.75rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--ef-rule);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.wo-crew-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+@media (max-width: 980px) {
+  .wo-grid,
+  .wo-session-notes {
+    grid-template-columns: 1fr;
+  }
+  .wo-session-meta {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
