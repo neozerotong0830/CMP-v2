@@ -1,4 +1,4 @@
-import { CERT_FORMS, COMPANIES, MACHINE_TYPES, SITE_PRESETS } from './catalog.js';
+import { CERT_FORMS, COMPANIES, DRILL_CATEGORIES, MACHINE_TYPES, SITE_PRESETS } from './catalog.js';
 import { addDays, today, uid } from './format.js';
 import { PLANT_2026 } from './plant2026.js';
 import { SI_PLANT_2026 } from './si2026.js';
@@ -512,12 +512,341 @@ function machineTypeSeed() {
   }));
 }
 
+function seedDrills(day, machines = []) {
+  const idOf = (code) => machines.find((m) => m.code === code)?.id || '';
+  const row = (code, category, name, company, discipline, spec, serial, site, hostCode, status, wearMeters, maxMeters, note = '') => ({
+    id: `d-${code.toLowerCase()}`,
+    code,
+    category,
+    name,
+    company,
+    discipline,
+    spec,
+    serial,
+    site,
+    mountedMachineId: hostCode ? idOf(hostCode) : '',
+    status,
+    wearMeters,
+    maxMeters,
+    note,
+    updatedOn: day,
+  });
+  return [
+    row('DR-BT01', 'BIT', 'Ø2000 三牙輪岩石鑽頭', '建榮', 'BP', 'Ø2000 · 硬質合金齒滾刀 × 12', 'RB-2000-304', '啟德跑道區', 'RCD01', '運作中', 310, 350, '邊齒磨耗較快，接近翻新線'),
+    row('DR-BT02', 'BIT', '18" 球齒潛孔鑽頭', '鑽達', 'DTH', '457mm · 碳化鎢球齒', 'BT-18-902', '古洞北新發展區', 'TD15', '運作中', 180, 260, ''),
+    row('DR-BT03', 'BIT', '12" 球齒潛孔鑽頭', '鑽達', 'DTH', '305mm · 凹面硬岩型', 'BT-12-415', '粉嶺北發展區', '', '翻新維修', 275, 260, '3 顆邊齒斷裂，已送修磨齒'),
+    row('DR-BT04', 'BIT', 'NQ 金剛石取芯鑽頭', '鑽達', 'SI', 'Ø75.7mm · 孕鑲金剛石', 'SI-NQ-118', '東涌東擴展區', '', '運作中', 95, 180, '探土花崗岩層專用'),
+    row('DR-BT05', 'BIT', 'Ø1500 截齒平底鑽頭', '建榮', 'BP', 'Ø1500 · B47K22H 截齒', 'BT-1500-09', '屯門工場', '', '在倉待命', 40, 320, '剛補焊截齒完畢'),
+    row('DR-CL01', 'CLAMP', 'Ø2000 液壓套管夾 (Casing Clamp)', '建榮', 'BP', 'Ø2000 · 夾持力 3200 kN', 'CL-2000-01', '啟德跑道區', 'OS3010', '運作中', 480, 800, '配對磨樁機 OS3010 使用'),
+    row('DR-CL02', 'CLAMP', 'Ø2500 重型套管夾', '建榮', 'BP', 'Ø2500 · 雙油缸鎖緊', 'CL-2500-03', '啟德跑道區', 'CC26', '運作中', 690, 800, '夾瓦磨耗達 86%，需安排更換耐磨片'),
+    row('DR-CL03', 'CLAMP', 'Ø1500 液壓套管夾', '建榮', 'BP', 'Ø1500 · 標準夾環', 'CL-1500-07', '屯門工場', '', '在倉待命', 210, 800, '已換全新夾瓦入倉'),
+    row('DR-HM01', 'DTH_HAMMER', '18" 高風壓潛孔衝擊器', '鑽達', 'DTH', '18" (457mm) · 24 bar 高風壓', 'DTH-18-8841', '古洞北新發展區', 'TD15', '運作中', 860, 1000, '已累計 860m 硬岩進尺，建議檢查活塞套'),
+    row('DR-HM02', 'DTH_HAMMER', '12" 高風壓潛孔衝擊器', '鑽達', 'DTH', '12" (305mm) · QL120 尾柄', 'DTH-12-7720', '新田科技城工區', 'P12', '翻新維修', 1030, 1000, '超出 1,000m 壽命上限，缸體內壁磨損返廠翻新'),
+    row('DR-HM03', 'DTH_HAMMER', '8" 潛孔衝擊器', '鑽達', 'DTH', '8" (203mm) · DHD380', 'DTH-08-6612', '屯門工場', '', '在倉待命', 240, 1000, '已更換密封圈與止回閥'),
+    row('DR-BK01', 'BUCKET', 'Ø2000 嵌岩截齒岩心筒', '建榮', 'BP', 'Ø2000 × 1.8m · 單環嵌岩', 'BK-2000-05', '洪水橋新發展區', '', '運作中', 290, 400, ''),
+    row('DR-BK02', 'BUCKET', 'Ø1500 雙底撈砂斗', '建榮', 'BP', 'Ø1500 × 1.6m · 機械開底', 'BK-1500-12', '屯門工場', '', '在倉待命', 150, 450, ''),
+    row('DR-CH01', 'CHISEL', '18 噸十字沖孔重錘', '建榮', 'BP', 'Ø1800 · 18t 高錳鋼鑄造', 'CH-18T-02', '將軍澳第137區', '', '運作中', 490, 600, '刃口補焊週期臨近'),
+  ];
+}
+
+function genCasingPieces(poolCode, diameter, siteCounts, depotCount, scrapCount, day, seedBase) {
+  const pieces = [];
+  let seq = 1;
+  const makeTag = () => `${diameter.replace(/\s*mm/i, '')}-#${String(seq).padStart(2, '0')}`;
+  const allSites = ['啟德跑道區', '屯門第54區', '洪水橋新發展區', '古洞北新發展區', '將軍澳第137區', '粉嶺北發展區'];
+
+  const buildPiece = (site, status, idxSeed) => {
+    const tag = makeTag();
+    const id = `cp-${poolCode}-${String(seq).padStart(3, '0')}`;
+    seq += 1;
+    const r = (seedBase * 17 + idxSeed * 31) % 23;
+    const history = [
+      {
+        at: `${addDays(day, -(90 + (idxSeed % 30)))} 09:00`,
+        kind: 'init',
+        site: '屯門工場',
+        prevLen: 8.0,
+        nextLen: 8.0,
+        loss: 0,
+        actorId: 'p-pang-wh',
+        note: '新套管入倉建檔（起始 8.0m）',
+      },
+    ];
+    let cur = 8.0;
+
+    if (status === '已報廢') {
+      const s1 = allSites[(seedBase + idxSeed) % allSites.length];
+      const s2 = allSites[(seedBase + idxSeed + 2) % allSites.length];
+      history.push({ at: `${addDays(day, -62)} 08:30`, kind: 'dispatch', site: s1, prevLen: 8.0, nextLen: 8.0, loss: 0, actorId: 'p-pang-wh', note: `出車派送至 ${s1}` });
+      cur = 6.9;
+      history.push({ at: `${addDays(day, -40)} 15:10`, kind: 'return', site: s1, prevLen: 8.0, nextLen: cur, loss: 1.1, actorId: 'p-chan-sf', note: `由 ${s1} 回倉量度，管口變形切短 1.1m` });
+      history.push({ at: `${addDays(day, -28)} 08:45`, kind: 'dispatch', site: s2, prevLen: cur, nextLen: cur, loss: 0, actorId: 'p-pang-wh', note: `出車派送至 ${s2}` });
+      history.push({ at: `${addDays(day, -6)} 14:20`, kind: 'scrap', site: s2, prevLen: cur, nextLen: 0, loss: cur, actorId: 'p-chan-sf', note: `由 ${s2} 拉回檢驗，管身嚴重扭曲超限，判定報廢` });
+      return { id, tag, initialLength: 8.0, currentLength: 0, lastValidLength: cur, site: s2, status: '已報廢', history };
+    }
+
+    // Simulate 0, 1, or 2 prior site trips with cutting loss
+    if (r >= 7) {
+      const prevSite = allSites[(seedBase + idxSeed) % allSites.length];
+      const cut1 = r >= 21 ? 1.3 : r >= 16 ? 0.5 : 0.2;
+      history.push({ at: `${addDays(day, -58)} 08:30`, kind: 'dispatch', site: prevSite, prevLen: 8.0, nextLen: 8.0, loss: 0, actorId: 'p-pang-wh', note: `派送至 ${prevSite}` });
+      const next1 = +(cur - cut1).toFixed(1);
+      history.push({ at: `${addDays(day, -34)} 15:00`, kind: 'return', site: prevSite, prevLen: cur, nextLen: next1, loss: cut1, actorId: 'p-chan-sf', note: `由 ${prevSite} 回倉量度切損 ${cut1.toFixed(1)}m` });
+      cur = next1;
+    }
+    if (r >= 19) {
+      const prevSite2 = allSites[(seedBase + idxSeed + 3) % allSites.length];
+      const cut2 = r >= 21 ? 1.1 : 0.6;
+      history.push({ at: `${addDays(day, -24)} 08:45`, kind: 'dispatch', site: prevSite2, prevLen: cur, nextLen: cur, loss: 0, actorId: 'p-pang-wh', note: `派送至 ${prevSite2}` });
+      const next2 = +(cur - cut2).toFixed(1);
+      history.push({ at: `${addDays(day, -10)} 16:15`, kind: 'return', site: prevSite2, prevLen: cur, nextLen: next2, loss: cut2, actorId: 'p-chan-sf', note: `由 ${prevSite2} 回倉量度切損 ${cut2.toFixed(1)}m` });
+      cur = next2;
+    }
+    if (status === '地盤中') {
+      history.push({ at: `${addDays(day, -4)} 09:00`, kind: 'dispatch', site, prevLen: cur, nextLen: cur, loss: 0, actorId: 'p-pang-wh', note: `派送至 ${site} 服役中` });
+    }
+    return { id, tag, initialLength: 8.0, currentLength: cur, site, status, history };
+  };
+
+  for (let i = 0; i < depotCount; i += 1) pieces.push(buildPiece('屯門工場', '在庫', i));
+  let offset = depotCount;
+  for (const [st, cnt] of Object.entries(siteCounts)) {
+    for (let i = 0; i < cnt; i += 1) pieces.push(buildPiece(st, '地盤中', offset + i));
+    offset += cnt;
+  }
+  for (let i = 0; i < scrapCount; i += 1) pieces.push(buildPiece('', '已報廢', offset + i));
+  return pieces;
+}
+
+function seedCasingPools(day = today()) {
+  return [
+    {
+      id: 'cp-2500',
+      diameter: 'Ø2500 mm',
+      wallType: '雙壁重型套管 (起始 8.0m/支)',
+      stdLength: 8,
+      company: '建榮',
+      discipline: 'BP',
+      pieces: genCasingPieces('2500', 'Ø2500 mm', { 啟德跑道區: 12, 洪水橋新發展區: 8 }, 14, 3, day, 1),
+      note: '點選任意一支長度色塊，即可查看該支由新管 8.0m 歷經各地盤切損直至報廢的完整履歷',
+    },
+    {
+      id: 'cp-2000',
+      diameter: 'Ø2000 mm',
+      wallType: '雙壁標準套管 (起始 8.0m/支)',
+      stdLength: 8,
+      company: '建榮',
+      discipline: 'BP',
+      pieces: genCasingPieces('2000', 'Ø2000 mm', { 啟德跑道區: 16, 屯門第54區: 10, 將軍澳第137區: 8 }, 22, 4, day, 4),
+      note: '主力大口徑鑽孔樁套管（56 支服役／在倉 · 4 支已報廢歸檔）',
+    },
+    {
+      id: 'cp-1500',
+      diameter: 'Ø1500 mm',
+      wallType: '雙壁套管 (起始 8.0m/支)',
+      stdLength: 8,
+      company: '建榮',
+      discipline: 'BP',
+      pieces: genCasingPieces('1500', 'Ø1500 mm', { 屯門第54區: 10, 古洞北新發展區: 8 }, 16, 2, day, 8),
+      note: '',
+    },
+    {
+      id: 'cp-1200',
+      diameter: 'Ø1200 mm',
+      wallType: '單／雙壁通用套管 (起始 8.0m/支)',
+      stdLength: 8,
+      company: '建榮',
+      discipline: 'BP',
+      pieces: genCasingPieces('1200', 'Ø1200 mm', { 粉嶺北發展區: 6 }, 12, 1, day, 11),
+      note: '',
+    },
+  ];
+}
+
+function seedCasingLogs(day) {
+  return [
+    {
+      id: 'cl-seed-1',
+      poolId: 'cp-2000',
+      diameter: 'Ø2000 mm',
+      at: `${addDays(day, -2)} 15:20`,
+      kind: 'return',
+      site: '啟德跑道區',
+      pcs: 5,
+      sentMeters: 40.0,
+      measuredMeters: 38.2,
+      lossMeters: 1.8,
+      scrappedPcs: 0,
+      scrappedMeters: 0,
+      actorId: 'p-chan-sf',
+      note: '5 支（起始 8m）回倉實測共 38.2m，管口變形切短 1.8m 後全部合格入倉',
+    },
+    {
+      id: 'cl-seed-2',
+      poolId: 'cp-2500',
+      diameter: 'Ø2500 mm',
+      at: `${addDays(day, -5)} 11:10`,
+      kind: 'return',
+      site: '洪水橋新發展區',
+      pcs: 4,
+      sentMeters: 32.0,
+      measuredMeters: 23.4,
+      lossMeters: 0.6,
+      scrappedPcs: 1,
+      scrappedMeters: 8.0,
+      actorId: 'p-chan-sf',
+      note: '回倉 4 支中 1 支管身嚴重扭曲判定報廢（8.0m），其餘 3 支實測 23.4m 入倉',
+    },
+    {
+      id: 'cl-seed-3',
+      poolId: 'cp-1500',
+      diameter: 'Ø1500 mm',
+      at: `${addDays(day, -7)} 08:45`,
+      kind: 'dispatch',
+      site: '古洞北新發展區',
+      pcs: 4,
+      sentMeters: 31.2,
+      measuredMeters: 0,
+      lossMeters: 0,
+      scrappedPcs: 0,
+      scrappedMeters: 0,
+      actorId: 'p-pang-wh',
+      note: '屯門工場出車派送 4 支（共 31.2m）至古洞北',
+    },
+  ];
+}
+
+function seedRodPools() {
+  return [
+    {
+      id: 'rp-dth140',
+      name: 'Ø140 高壓 DTH 鑽桿 (6.0m)',
+      spec: 'Ø140 × 6.0m · API 4-1/2" IF',
+      company: '鑽達',
+      discipline: 'DTH',
+      depotQty: 480,
+      sites: { 古洞北新發展區: 320, 新田科技城工區: 260, 粉嶺北發展區: 190 },
+      repairQty: 42,
+      scrappedQty: 38,
+    },
+    {
+      id: 'rp-dth114',
+      name: 'Ø114 標準 DTH 鑽桿 (6.0m)',
+      spec: 'Ø114 × 6.0m · API 3-1/2" Reg',
+      company: '鑽達',
+      discipline: 'DTH',
+      depotQty: 560,
+      sites: { 屯門第54區: 280, 元朗朗屏南: 210, 東涌東擴展區: 170 },
+      repairQty: 35,
+      scrappedQty: 29,
+    },
+    {
+      id: 'rp-si-hq',
+      name: 'HQ / NQ 探土取芯鑽桿 (3.0m)',
+      spec: 'Ø88.9 / Ø70mm · 繩索取芯',
+      company: '鑽達',
+      discipline: 'SI',
+      depotQty: 720,
+      sites: { 西九龍高鐵上蓋: 380, 啟德跑道區: 340, 東涌東擴展區: 290, 黃竹坑站五期: 220 },
+      repairQty: 48,
+      scrappedQty: 64,
+    },
+    {
+      id: 'rp-rcd273',
+      name: 'RCD 雙壁氣舉法蘭鑽桿 (3.0m)',
+      spec: 'Ø273 × 3.0m · 雙壁法蘭快接',
+      company: '建榮',
+      discipline: 'BP',
+      depotQty: 190,
+      sites: { 啟德跑道區: 160, 洪水橋新發展區: 110, 將軍澳第137區: 85 },
+      repairQty: 18,
+      scrappedQty: 12,
+    },
+  ];
+}
+
+function seedRodLogs(day) {
+  return [
+    {
+      id: 'rl-seed-1',
+      poolId: 'rp-dth140',
+      rodName: 'Ø140 高壓 DTH 鑽桿 (6.0m)',
+      at: `${addDays(day, -1)} 10:15`,
+      kind: 'dispatch',
+      fromSite: '屯門工場',
+      toSite: '古洞北新發展區',
+      qty: 60,
+      actorId: 'p-lin-cy',
+      note: '增援古洞北 DTH 班組出車 60 枝',
+    },
+    {
+      id: 'rl-seed-2',
+      poolId: 'rp-si-hq',
+      rodName: 'HQ / NQ 探土取芯鑽桿 (3.0m)',
+      at: `${addDays(day, -4)} 16:40`,
+      kind: 'scrap',
+      fromSite: '啟德跑道區',
+      toSite: '報廢',
+      qty: 12,
+      actorId: 'p-lin-cy',
+      note: '絲扣滑牙及管身彎曲超標，批量報廢 12 枝',
+    },
+  ];
+}
+
+function seedDrillLogs(day, drills = []) {
+  const logs = [];
+  const sample = drills.slice(0, 6);
+  sample.forEach((d, idx) => {
+    logs.push({
+      id: `dl-seed-${idx + 1}`,
+      drillId: d.id,
+      drillCode: d.code,
+      at: `${addDays(day, -(idx * 3 + 2))} 09:30`,
+      kind: idx % 2 === 0 ? 'transfer' : 'wear',
+      fromSite: idx % 2 === 0 ? '屯門工場' : d.site,
+      toSite: d.site,
+      deltaMeters: idx % 2 === 0 ? 0 : 45 + idx * 10,
+      totalMeters: d.wearMeters,
+      actorId: 'p-chan-sf',
+      note: idx % 2 === 0 ? `由屯門工場調撥至 ${d.site}` : `紀錄本週鑽進進尺，目前累計 ${d.wearMeters}m`,
+    });
+  });
+  return logs;
+}
+
 export function normalize(data) {
   if (!data || typeof data !== 'object') return data;
   if (!data.settings || typeof data.settings !== 'object') data.settings = { notified: {} };
   if (!data.settings.notified) data.settings.notified = {};
   if (!Array.isArray(data.orgGroups) || !data.orgGroups.length) {
     data.orgGroups = DEFAULT_ORG_GROUPS.map((g) => ({ ...g }));
+  }
+  if (!Array.isArray(data.drills)) {
+    data.drills = seedDrills(today(), data.machines || []);
+  } else {
+    // Migrate away any legacy numbered CASING/ROD rows if switching to 3-track model
+    data.drills = data.drills.filter((d) => d.category !== 'CASING' && d.category !== 'ROD');
+    if (!data.drills.some((d) => d.category === 'CLAMP')) {
+      const clamps = seedDrills(today(), data.machines || []).filter((d) => d.category === 'CLAMP');
+      data.drills.push(...clamps);
+    }
+  }
+  if (!Array.isArray(data.drillLogs)) {
+    data.drillLogs = seedDrillLogs(today(), data.drills);
+  }
+  if (!Array.isArray(data.casingPools) || data.casingPools.some((p) => !Array.isArray(p.pieces))) {
+    data.casingPools = seedCasingPools(today());
+    data.casingLogs = seedCasingLogs(today());
+  }
+  if (!Array.isArray(data.casingLogs)) {
+    data.casingLogs = seedCasingLogs(today());
+  }
+  if (!Array.isArray(data.rodPools)) {
+    data.rodPools = seedRodPools();
+  }
+  if (!Array.isArray(data.rodLogs)) {
+    data.rodLogs = seedRodLogs(today());
   }
   for (const m of data.machines || []) {
     if (m.status === '在場') m.status = '運作中';
@@ -526,6 +855,7 @@ export function normalize(data) {
   for (const repair of data.repairs || []) {
     if (!repair.assetKind) repair.assetKind = 'machine';
     if (repair.engineId == null) repair.engineId = '';
+    if (repair.drillId == null) repair.drillId = '';
     for (const session of repair.sessions || []) {
       if (!Array.isArray(session.staffIds) || !session.staffIds.length) {
         session.staffIds = session.staffId ? [session.staffId] : [];
@@ -669,6 +999,25 @@ export function engineById(id) {
 
 export function engineByCode(code) {
   return state.engines.find((item) => item.code === code) || null;
+}
+
+export function drillById(id) {
+  return (state.drills || []).find((item) => item.id === id) || null;
+}
+
+export function drillByCode(code) {
+  return (state.drills || []).find((item) => item.code === code) || null;
+}
+
+export function nextDrillCode(category = 'CASING') {
+  const cat = DRILL_CATEGORIES.find((c) => c.code === category) || DRILL_CATEGORIES[0];
+  const prefix = `DR-${cat.prefix}`;
+  const re = new RegExp(`^DR-${cat.prefix}(\\d+)$`);
+  const nums = (state.drills || [])
+    .map((item) => Number(re.exec(item.code)?.[1]))
+    .filter((n) => Number.isInteger(n));
+  const next = (nums.length ? Math.max(...nums) : 0) + 1;
+  return `${prefix}${String(next).padStart(2, '0')}`;
 }
 
 export function repairByNumber(number) {

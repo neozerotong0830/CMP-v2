@@ -10,9 +10,11 @@ import {
   canMount,
   engineIsRepairing,
   engineServiceInfo,
+  machinePmInfo,
   meterPunch,
+  pmTierForMilestone,
 } from './engines.js';
-import { buildCsv } from './export.js';
+import { applyHoursCsvImport, buildCsv, parseCsv, previewHoursCsvImport } from './export.js';
 import { addDays, certTiming, esc, repairTotals, splitShift } from './format.js';
 import { groupMachinesBySite } from './map.js';
 import { init as initStore } from './store.js';
@@ -92,6 +94,25 @@ test('engineServiceInfo computes preventive maintenance interval progress and ov
   const overdueInfo = engineServiceInfo({ hours: 1810, lastServiceHours: 1500, oilHours: 250 });
   assert.equal(overdueInfo.overdue, true);
   assert.equal(overdueInfo.remaining, -60);
+
+  // Tiered machine PM intervals (250h A / 500h B / 1000h C / 2000h D)
+  assert.equal(pmTierForMilestone(250).code, 'A');
+  assert.equal(pmTierForMilestone(500).code, 'B');
+  assert.equal(pmTierForMilestone(1000).code, 'C');
+  assert.equal(pmTierForMilestone(2000).code, 'D');
+  assert.equal(pmTierForMilestone(3000).code, 'C');
+  assert.equal(pmTierForMilestone(4000).code, 'D');
+
+  const pmDueD = machinePmInfo({ status: '運作中', hours: 3970 });
+  assert.equal(pmDueD.tier.code, 'D');
+  assert.equal(pmDueD.nextAt, 4000);
+  assert.equal(pmDueD.remaining, 30);
+  assert.equal(pmDueD.dueSoon, true);
+
+  const pmOverdueC = machinePmInfo({ status: '運作中', hours: 1040, lastServiceHours: 750 });
+  assert.equal(pmOverdueC.tier.code, 'C');
+  assert.equal(pmOverdueC.overdue, true);
+  assert.equal(pmOverdueC.remaining, -40);
 });
 
 test('certTiming classifies ok, due, expired, and dateless certificates', () => {
@@ -126,7 +147,7 @@ test('fleet seed generates 100+ machines across 10 types and groups cleanly by H
   const summed = sites.reduce((acc, s) => acc + s.count, 0);
   assert.equal(summed, state.machines.length);
 
-  const { renderRoute, renderSiteMapCard } = await import('./pages.js');
+  const { renderRoute, renderSiteMapCard, renderCasingPieceDialog } = await import('./pages.js');
   const mapHtml = renderRoute({ path: '/map', parts: ['map'], query: {} }, { state, user: state.people[0] });
   assert.equal(mapHtml.includes('全港戰術地盤分佈圖'), true);
   assert.equal(mapHtml.includes('各區地盤部署矩陣'), true);
@@ -176,6 +197,53 @@ test('fleet seed generates 100+ machines across 10 types and groups cleanly by H
   assert.equal(hoursHtml.includes('data-batch-site'), true);
   assert.equal(hoursHtml.includes('data-meter-search'), true);
   assert.equal(hoursHtml.includes('type="hidden" data-meter-machine'), true);
+
+  // Phase 2: Overhaul schedule, meter watch alerts, tiered PM advisor, CSV batch import, cert renewal & print actions
+  assert.equal(fleetHtml.includes('機鐘分級保養建議與臨期清單'), true);
+  assert.equal(fleetHtml.includes('年度大維修排程預警'), true);
+  assert.equal(fleetHtml.includes('機鐘漏打卡與異常跳升'), true);
+  assert.equal(ccSpecsHtml.includes('data-act="print-page"'), true);
+  assert.equal(ccSpecsHtml.includes('機鐘分級保養建議'), true);
+
+  const firstCert = state.certificates[0];
+  const certFormHtml = renderRoute({ path: `/papers/cert/${firstCert.id}`, parts: ['papers', 'cert', firstCert.id], query: {} }, { state, user: state.people[0], routeQuery: {} });
+  assert.equal(certFormHtml.includes('data-act="renew-cert"'), true);
+
+  const sampleMachine = state.machines.find((m) => m.status !== '停用' && Number(m.hours) > 0);
+  const prevHours = Number(sampleMachine.hours);
+  const csvSample = `\uFEFF打卡日期,機械編號,本次讀數\r\n2026-12-20,${sampleMachine.code},${prevHours + 18}\r\n2026-12-20,UNKNOWN999,1200\r\n`;
+  assert.equal(parseCsv(csvSample).length, 3);
+  const preview = previewHoursCsvImport(state, csvSample, '2026-12-20');
+  assert.equal(preview.readyCount, 1);
+  assert.equal(preview.missingCount, 1);
+  let seq = 0;
+  const applied = applyHoursCsvImport(state, preview, (p) => `${p}test-${++seq}`);
+  assert.equal(applied, 1);
+  assert.equal(sampleMachine.hours, prevHours + 18);
+
+  // Phase 3.1: Drilling Equipment 3-Track System (#/drills)
+  assert.equal(state.casingPools.length >= 4, true);
+  assert.equal(state.rodPools.length >= 4, true);
+  assert.equal(state.drills.length >= 12, true);
+  const casingsHtml = renderRoute({ path: '/drills', parts: ['drills'], query: { tab: 'casings' } }, { state, user: state.people[0] });
+  assert.equal(casingsHtml.includes('01 套管單支追蹤池'), true);
+  assert.equal(casingsHtml.includes('回倉逐支量度'), true);
+  assert.equal(casingsHtml.includes('已報廢套管檔案'), true);
+  const scrappedPiece = state.casingPools[0].pieces.find((p) => p.status === '已報廢');
+  const pieceDialogHtml = renderCasingPieceDialog(state.casingPools[0], scrappedPiece);
+  assert.equal(pieceDialogHtml.includes('單支全生命週期損耗追蹤'), true);
+  assert.equal(pieceDialogHtml.includes('各地盤損耗歸因'), true);
+  assert.equal(pieceDialogHtml.includes('判定報廢'), true);
+  const rodsHtml = renderRoute({ path: '/drills', parts: ['drills'], query: { tab: 'rods' } }, { state, user: state.people[0] });
+  assert.equal(rodsHtml.includes('02 鑽桿批量池'), true);
+  assert.equal(rodsHtml.includes('批量調撥出車'), true);
+  const numberedHtml = renderRoute({ path: '/drills', parts: ['drills'], query: { tab: 'numbered' } }, { state, user: state.people[0] });
+  assert.equal(numberedHtml.includes('DR-CL01'), true);
+  assert.equal(numberedHtml.includes('DR-HM01'), true);
+  const drillDetailHtml = renderRoute({ path: '/drills/DR-HM01', parts: ['drills', 'DR-HM01'], query: {} }, { state, user: state.people[0] });
+  assert.equal(drillDetailHtml.includes('進尺損耗壽命'), true);
+  assert.equal(drillDetailHtml.includes('地盤調撥與配對鑽機'), true);
+  assert.equal(drillDetailHtml.includes('紀錄本次鑽進進尺'), true);
 });
 
 test('all required static assets, variable fonts, and SVG technical schematics exist and are non-empty', () => {

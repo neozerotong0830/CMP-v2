@@ -9,14 +9,18 @@ import {
   ROLES,
   STATUSES,
 } from './catalog.js';
-import { applyHourLink, canMount, engineIsRepairing, meterPunch, trailStamp } from './engines.js';
+import { applyHourLink, canMount, engineIsRepairing, meterPunch, PM_TIERS, trailStamp } from './engines.js';
 import {
+  applyHoursCsvImport,
+  downloadHoursImportTemplate,
   downloadJsonBackup,
   exportCertsCsv,
+  exportDrillsCsv,
   exportHoursCsv,
   exportMachinesCsv,
   exportRepairsCsv,
   parseAndRestoreBackup,
+  previewHoursCsvImport,
 } from './export.js';
 import { esc, fmtMinutes, safeSrc, splitShift, today, uid } from './format.js';
 import { clearMediaVault, initMediaVault, putMedia } from './idb.js';
@@ -31,11 +35,16 @@ import {
 } from './map.js';
 import { mountOrgCanvas } from './orgcanvas.js';
 import {
+  drillWearInfo,
   dueCertificates,
   fleetDial,
   renderAlertSheet,
+  renderCasingActionDialog,
+  renderCasingPieceDialog,
   renderDataVault,
+  renderHoursImportPreview,
   renderOrgGroupsDialog,
+  renderRodActionDialog,
   renderRoute,
   renderSpotlight,
 } from './pages.js';
@@ -43,6 +52,8 @@ import {
   commit,
   currentUserId,
   descendants,
+  drillByCode,
+  drillById,
   engineByCode,
   engineById,
   getState,
@@ -51,6 +62,7 @@ import {
   machineById,
   machineTypeByCode,
   newId,
+  nextDrillCode,
   nextEngineCode,
   nextMachineCode,
   nextRepairNumber,
@@ -101,6 +113,7 @@ let galleryOpen = {};
 let galleryEditing = '';
 let repairPicker = { q: '', type: '', site: '' };
 let meterPicker = { q: '', type: '' };
+let pendingHoursImport = null;
 const photoFocus = {};
 
 const state = init();
@@ -167,7 +180,7 @@ function parseHash() {
 
 function render() {
   const route = parseHash();
-  const viewKey = `${route.path}|${route.query.person || ''}|${route.query.machine || ''}|${route.query.engine || ''}|${route.query.type || ''}|${route.query.at || ''}|${route.query.site || ''}|${route.query.mstatus || ''}|${route.query.mtype || ''}|${route.query.company || ''}|${route.query.sort || ''}|${route.query.view || ''}|${route.query.page || ''}|${route.query.all || ''}`;
+  const viewKey = `${route.path}|${route.query.person || ''}|${route.query.machine || ''}|${route.query.engine || ''}|${route.query.drill || ''}|${route.query.cat || ''}|${route.query.tab || ''}|${route.query.type || ''}|${route.query.at || ''}|${route.query.site || ''}|${route.query.mstatus || ''}|${route.query.mtype || ''}|${route.query.company || ''}|${route.query.sort || ''}|${route.query.view || ''}|${route.query.page || ''}|${route.query.all || ''}|${route.query.cstatus || ''}|${route.query.cgroup || ''}`;
   const pathChanged = route.path !== lastPath;
   const viewChanged = viewKey !== lastView;
   if (pathChanged) {
@@ -181,6 +194,7 @@ function render() {
     galleryEditing = '';
     repairPicker = { q: '', type: '', site: '' };
     meterPicker = { q: '', type: '' };
+    window.scrollTo({ top: 0, behavior: 'instant' });
   }
   if (viewChanged) {
     lastView = viewKey;
@@ -273,6 +287,7 @@ function paintChrome(route, user, due) {
   const homeCurrent = section === 'overview' ? ' aria-current="page"' : '';
   const repairing = state.machines.filter((machine) => machine.status === '維修中').length;
   const engineAlerts = (state.engines || []).filter((engine) => engineIsRepairing(engine, state.repairs)).length;
+  const drillAlerts = (state.drills || []).filter((d) => d.status !== '報廢' && drillWearInfo(d).needsAlert).length;
   const openRepairs = state.repairs.filter((item) => item.status === 'open').length;
 
   side.innerHTML = `<a class="brand" href="#/"><span class="seal" aria-hidden="true">機</span><span><small>ENDFIELD // PLANT</small>機械部系統</span></a>
@@ -284,7 +299,7 @@ function paintChrome(route, user, due) {
     ${item('hours', '機鐘打卡', 'Runtime Hours', '#/hours')}
     ${item('map', '地圖分佈', 'Sector Map', '#/map')}
     ${item('repairs', '維修工單', 'Work Orders', '#/repairs', openRepairs)}
-    ${item('drills', '鑽具設備', 'Drilling Tool', '#/drills', 0, { staged: true })}
+    ${item('drills', '鑽具設備', 'Drilling Tool', '#/drills', drillAlerts)}
     ${item('electrical', '電器設備', 'Electrical', '#/electrical', 0, { staged: true })}
     ${item('tools', '地盤工具', 'Site Tool', '#/tools', 0, { staged: true })}
     ${block('03', '後勤與合規', 'Logistics')}
@@ -537,12 +552,29 @@ function setupDraft(route) {
       draft.step = 3;
       return;
     }
+    const drill = drillByCode(route.query.drill || '');
+    if (drill) {
+      draft.assetKind = 'drill';
+      draft.drillId = drill.id;
+      draft.machineId = '';
+      draft.engineId = '';
+      draft.location = drill.site || '屯門工場';
+      draft.equipType = 'drill';
+      draft.step = 3;
+      return;
+    }
     const machine = machineByCode(route.query.machine || '');
     if (machine) {
       draft.machineId = machine.id;
       draft.location = machine.site;
       draft.equipType = 'machine';
       draft.step = 3;
+      const pmCode = String(route.query.pm || '').toUpperCase();
+      const pmTier = PM_TIERS[pmCode];
+      if (pmTier) {
+        draft.type = '保養';
+        draft.process = `【${pmTier.name}】\n${pmTier.checklist.map((item) => `- ${item}`).join('\n')}`;
+      }
     }
     return;
   }
@@ -790,6 +822,7 @@ function onClick(event) {
     else if (kind === 'repairs') exportRepairsCsv(state);
     else if (kind === 'hours') exportHoursCsv(state);
     else if (kind === 'certs') exportCertsCsv(state);
+    else if (kind === 'drills') exportDrillsCsv(state);
     toast('CSV 報表已下載');
   } else if (act === 'set-accent') {
     setAccent(actor.dataset.accent || '');
@@ -923,6 +956,22 @@ function onClick(event) {
     render();
   }
   else if (act === 'remove-meter') removeMeterRow(Number(actor.dataset.index));
+  else if (act === 'download-hours-template') {
+    downloadHoursImportTemplate(state);
+    toast('已下載機鐘匯入範本 (.csv)');
+  } else if (act === 'confirm-hours-import') confirmHoursImport();
+  else if (act === 'renew-cert') renewCert(actor.dataset.id);
+  else if (act === 'save-drill') saveDrill(actor);
+  else if (act === 'delete-drill') removeDrill(actor.dataset.id);
+  else if (act === 'transfer-drill') transferDrill(actor.dataset.id);
+  else if (act === 'log-drill-wear') logDrillWear(actor.dataset.id);
+  else if (act === 'refurbish-drill') refurbishDrill(actor.dataset.id);
+  else if (act === 'open-casing-modal') openCasingModal(actor.dataset.id, actor.dataset.mode);
+  else if (act === 'inspect-casing-piece') inspectCasingPiece(actor.dataset.pool, actor.dataset.piece);
+  else if (act === 'submit-casing-action') submitCasingAction(actor.dataset.id, actor.dataset.mode);
+  else if (act === 'open-rod-modal') openRodModal(actor.dataset.id, actor.dataset.mode);
+  else if (act === 'submit-rod-action') submitRodAction(actor.dataset.id, actor.dataset.mode);
+  else if (act === 'print-page') window.print();
   else if (act === 'reset-data') resetAll();
   else if (act === 'pick-staff') openStaffPicker();
   else if (act === 'apply-staff') applyStaff();
@@ -945,6 +994,10 @@ function onChange(event) {
     importBackupFile(target);
     return;
   }
+  if (target.matches('[data-hours-csv-import]')) {
+    importHoursCsvFile(target);
+    return;
+  }
   if (target.matches('[data-repair-filter]')) {
     setQuery({ [target.dataset.repairFilter]: target.value });
     return;
@@ -957,10 +1010,25 @@ function onChange(event) {
   if (target.matches('[data-repair-asset]')) {
     if (draft) {
       if (target.name === 'engineId') draft.engineId = target.value;
+      else if (target.name === 'drillId') draft.drillId = target.value;
       else draft.machineId = target.value;
       draft.repairId = '';
     }
     render();
+    return;
+  }
+  if (target.matches('[data-drill-cat]')) {
+    const data = readForm('drill-form');
+    const editingId = document.querySelector('[data-act="save-drill"]')?.dataset.id || '';
+    if (!editingId) data.code = nextDrillCode(data.category);
+    formCache = data;
+    render();
+    return;
+  }
+  if (target.matches('[data-casing-return-site]')) {
+    const pool = (state.casingPools || []).find((p) => p.id === target.dataset.casingReturnSite);
+    const dialog = document.getElementById('ask');
+    if (pool && dialog) dialog.innerHTML = renderCasingActionDialog(pool, 'return', target.value);
     return;
   }
   if (target.matches('[data-batch-site]')) {
@@ -1063,7 +1131,11 @@ function onInput(event) {
       route.parts[0] === 'machines' &&
       (route.query.view === 'all' || route.parts[1] === 'type') &&
       route.query.all !== '1';
-    if (onMachineList && wasEmpty !== isEmpty) {
+    const onPapersList =
+      route.parts[0] === 'papers' &&
+      !route.parts[1] &&
+      route.query.all !== '1';
+    if ((onMachineList || onPapersList) && wasEmpty !== isEmpty) {
       const pos = target.selectionStart ?? listQ.length;
       render();
       const fresh = main.querySelector('[data-search]');
@@ -1233,6 +1305,49 @@ async function importBackupFile(input) {
   }
 }
 
+async function importHoursCsvFile(input) {
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const preview = previewHoursCsvImport(state, text);
+    pendingHoursImport = preview;
+    const dialog = document.getElementById('ask');
+    dialog.innerHTML = renderHoursImportPreview(preview);
+    if (!dialog.open) dialog.showModal();
+  } catch {
+    toast('CSV 欄位無法辨識（需含「機械編號」與「本次讀數」欄）');
+  }
+}
+
+function confirmHoursImport() {
+  if (!pendingHoursImport) return;
+  const count = applyHoursCsvImport(state, pendingHoursImport, newId, trailRow);
+  pendingHoursImport = null;
+  commit();
+  const dialog = document.getElementById('ask');
+  if (dialog?.open) closeDialog(dialog);
+  toast(`已成功批次寫入 ${count} 台機械機鐘`);
+  render();
+}
+
+function renewCert(id) {
+  const cert = (state.certificates || []).find((c) => c.id === id);
+  if (!cert) return;
+  const baseDate = cert.expiresOn && cert.expiresOn > today() ? cert.expiresOn : today();
+  const dt = new Date(`${baseDate}T00:00:00Z`);
+  if (!Number.isFinite(dt.getTime())) return;
+  dt.setUTCFullYear(dt.getUTCFullYear() + 1);
+  const nextExpiry = dt.toISOString().slice(0, 10);
+  cert.issuedOn = today();
+  cert.expiresOn = nextExpiry;
+  commit();
+  formCache = null;
+  toast(`已續期至 ${nextExpiry}`);
+  location.hash = '#/papers';
+}
+
 function shiftHtml(shift) {
   if (!shift) return '<p class="ef-notice" data-flag="注意">請填寫開始和結束時間。</p>';
   const note = shift.overnight ? '<p class="ef-notice" data-flag="跨日">結束時間不晚於開始，這次會當成跨日計算。</p>' : '';
@@ -1350,7 +1465,7 @@ function pullRepair() {
   const form = document.getElementById('repair-form');
   if (!form || !draft) return;
   const data = new FormData(form);
-  for (const key of ['machineId', 'engineId', 'date', 'location', 'start', 'end', 'type', 'fault', 'process']) {
+  for (const key of ['machineId', 'engineId', 'drillId', 'date', 'location', 'start', 'end', 'type', 'fault', 'process']) {
     if (data.has(key)) draft[key] = String(data.get(key) || '');
   }
   if (form.querySelector('[name="staffId"]')) {
@@ -1399,18 +1514,25 @@ function pickRepairKind(kind) {
   pullRepair();
   draft.equipType = kind || '';
   draft.repairId = '';
-  if (kind !== 'machine' && kind !== 'engine') {
-    notice = flag('注意', '這類設備的維修登記將於第二階段開放。');
+  if (kind !== 'machine' && kind !== 'engine' && kind !== 'drill') {
+    notice = flag('注意', '這類設備的維修登記即將開放。');
     render();
     return;
   }
   draft.assetKind = kind;
   if (kind === 'engine') {
     draft.machineId = '';
+    draft.drillId = '';
     draft.engineId = state.engines[0]?.id || '';
     draft.location = machineById(engineById(draft.engineId)?.mountedMachineId)?.site || '屯門工場';
+  } else if (kind === 'drill') {
+    draft.machineId = '';
+    draft.engineId = '';
+    draft.drillId = state.drills?.[0]?.id || '';
+    draft.location = drillById(draft.drillId)?.site || '屯門工場';
   } else {
     draft.engineId = '';
+    draft.drillId = '';
     draft.machineId = state.machines[0]?.id || '';
     draft.location = machineById(draft.machineId)?.site || '';
   }
@@ -1427,13 +1549,17 @@ function repairNext() {
     render();
     return;
   }
-  if (draft.step === 2 && !draft.repairId && draft.assetKind !== 'engine') {
+  if (draft.step === 2 && !draft.repairId && draft.assetKind === 'machine') {
     const machine = machineById(draft.machineId);
     if (machine && !draft.location) draft.location = machine.site;
   }
   if (draft.step === 2 && !draft.repairId && draft.assetKind === 'engine') {
     const host = machineById(engineById(draft.engineId)?.mountedMachineId);
     if (host && !draft.location) draft.location = host.site;
+  }
+  if (draft.step === 2 && !draft.repairId && draft.assetKind === 'drill') {
+    const drill = drillById(draft.drillId);
+    if (drill && !draft.location) draft.location = drill.site;
   }
   draft.step += 1;
   notice = '';
@@ -1444,6 +1570,9 @@ function validateAssetChoice() {
   if (draft.repairId) return '';
   if (draft.assetKind === 'engine') {
     return draft.engineId ? '' : '請選擇引擎，或接續一項未完成的維修。';
+  }
+  if (draft.assetKind === 'drill') {
+    return draft.drillId ? '' : '請選擇鑽具，或接續一項未完成的維修。';
   }
   return draft.machineId ? '' : '請選擇機械，或接續一項未完成的維修。';
 }
@@ -1495,13 +1624,14 @@ function submitRepair(finish, button) {
   } else if (repair) {
     repair.sessions.push(session);
   } else {
-    const engineJob = draft.assetKind === 'engine';
+    const assetKind = draft.assetKind === 'engine' ? 'engine' : draft.assetKind === 'drill' ? 'drill' : 'machine';
     repair = {
       id: newId('r-'),
       number: nextRepairNumber(),
-      assetKind: engineJob ? 'engine' : 'machine',
-      engineId: engineJob ? draft.engineId : '',
-      machineId: engineJob ? '' : draft.machineId,
+      assetKind,
+      engineId: assetKind === 'engine' ? draft.engineId : '',
+      drillId: assetKind === 'drill' ? draft.drillId : '',
+      machineId: assetKind === 'machine' ? draft.machineId : '',
       status: 'open',
       openedOn: draft.date,
       closedOn: '',
@@ -1515,11 +1645,21 @@ function submitRepair(finish, button) {
     if (repair.assetKind === 'engine' && session.type === '保養') {
       const eng = engineById(repair.engineId);
       if (eng) eng.lastServiceHours = Number(eng.hours) || 0;
+    } else if (repair.assetKind === 'machine' && session.type === '保養') {
+      const host = machineById(repair.machineId);
+      if (host) host.lastServiceHours = Number(host.hours) || 0;
+    } else if (repair.assetKind === 'drill') {
+      const drill = drillById(repair.drillId);
+      if (drill && drill.status === '翻新維修') drill.status = '在倉待命';
     }
   } else {
     repair.status = 'open';
+    if (repair.assetKind === 'drill') {
+      const drill = drillById(repair.drillId);
+      if (drill) drill.status = '翻新維修';
+    }
   }
-  if (repair.assetKind !== 'engine') syncMachine(repair.machineId);
+  if (repair.assetKind === 'machine') syncMachine(repair.machineId);
   commit();
   toast(finish ? `${repair.number} 已完成結案` : `${repair.number} 已保存，後續可續做`);
   location.hash = `#/repairs/${repair.number}`;
@@ -2588,6 +2728,12 @@ function openSheet(html) {
   const dialog = document.getElementById('sheet');
   dialog.innerHTML = html;
   if (!dialog.open) dialog.showModal();
+  dialog.scrollTop = 0;
+  const headEl = dialog.querySelector('header');
+  if (headEl) {
+    headEl.setAttribute('tabindex', '-1');
+    headEl.focus({ preventScroll: true });
+  }
 }
 
 function openMore() {
@@ -2702,4 +2848,379 @@ function pushNotify() {
     location.hash = '#/papers';
     window.focus();
   };
+}
+
+function saveDrill(button) {
+  const data = readForm('drill-form');
+  const id = button.dataset.id || '';
+  const code = String(data.code || '').trim().toUpperCase();
+  const name = String(data.name || '').trim();
+  if (!code || !name) {
+    formCache = data;
+    notice = flag('注意', '請填寫鑽具編號與名稱。');
+    render();
+    return;
+  }
+  const dup = (state.drills || []).find((d) => d.code.toUpperCase() === code && d.id !== id);
+  if (dup) {
+    formCache = data;
+    notice = flag('注意', `編號 ${code} 已經存在。`);
+    render();
+    return;
+  }
+  const wearMeters = Math.max(0, Number(data.wearMeters) || 0);
+  const maxMeters = Math.max(1, Number(data.maxMeters) || 500);
+  const record = {
+    id: id || newId('d-'),
+    code,
+    category: data.category || 'CASING',
+    name,
+    company: data.company || '建榮',
+    discipline: data.discipline || 'BP',
+    spec: String(data.spec || '').trim(),
+    serial: String(data.serial || '').trim(),
+    site: data.site || '屯門工場',
+    mountedMachineId: id ? drillById(id)?.mountedMachineId || '' : '',
+    status: data.status || '在倉待命',
+    wearMeters,
+    maxMeters,
+    note: String(data.note || '').trim(),
+    updatedOn: today(),
+  };
+  if (!Array.isArray(state.drills)) state.drills = [];
+  if (id) {
+    const idx = state.drills.findIndex((d) => d.id === id);
+    if (idx >= 0) state.drills[idx] = record;
+  } else {
+    state.drills.push(record);
+  }
+  commit();
+  formCache = null;
+  notice = '';
+  toast(id ? `${code} 已更新` : `已登記新鑽具 ${code}`);
+  location.hash = `#/drills/${encodeURIComponent(code)}`;
+}
+
+async function removeDrill(id) {
+  const drill = drillById(id);
+  if (!drill) return;
+  if (!(await confirmAsk('刪除鑽具', `確定刪除 ${drill.code}（${drill.name}）嗎？此動作無法復原。`))) return;
+  state.drills = (state.drills || []).filter((d) => d.id !== id);
+  state.drillLogs = (state.drillLogs || []).filter((l) => l.drillId !== id);
+  commit();
+  toast(`已刪除 ${drill.code}`);
+  location.hash = '#/drills';
+}
+
+function transferDrill(id) {
+  const drill = drillById(id);
+  const form = document.getElementById('drill-transfer-form');
+  if (!drill || !form) return;
+  const data = readForm('drill-transfer-form');
+  const prevSite = drill.site;
+  drill.site = data.site || drill.site;
+  drill.mountedMachineId = data.mountedMachineId || '';
+  drill.status = data.status || drill.status;
+  drill.updatedOn = today();
+  if (!Array.isArray(state.drillLogs)) state.drillLogs = [];
+  state.drillLogs.push({
+    id: newId('dl-'),
+    drillId: drill.id,
+    drillCode: drill.code,
+    at: trailStamp(),
+    kind: 'transfer',
+    fromSite: prevSite,
+    toSite: drill.site,
+    deltaMeters: 0,
+    totalMeters: drill.wearMeters,
+    actorId: currentUserId(),
+    note: String(data.note || '').trim() || `調撥至 ${drill.site}`,
+  });
+  commit();
+  toast(`${drill.code} 已更新部署至 ${drill.site}`);
+  render();
+}
+
+function logDrillWear(id) {
+  const drill = drillById(id);
+  const form = document.getElementById('drill-wear-form');
+  if (!drill || !form) return;
+  const data = readForm('drill-wear-form');
+  const delta = Number(data.deltaMeters);
+  if (!Number.isFinite(delta) || delta <= 0) {
+    toast('請輸入大於 0 的進尺米數');
+    return;
+  }
+  drill.wearMeters = (Number(drill.wearMeters) || 0) + delta;
+  drill.updatedOn = today();
+  if (!Array.isArray(state.drillLogs)) state.drillLogs = [];
+  state.drillLogs.push({
+    id: newId('dl-'),
+    drillId: drill.id,
+    drillCode: drill.code,
+    at: trailStamp(),
+    kind: 'wear',
+    fromSite: drill.site,
+    toSite: drill.site,
+    deltaMeters: delta,
+    totalMeters: drill.wearMeters,
+    actorId: currentUserId(),
+    note: String(data.note || '').trim() || `累加鑽進 +${delta}m`,
+  });
+  commit();
+  toast(`${drill.code} 已累加 +${delta}m（累計 ${drill.wearMeters}m）`);
+  render();
+}
+
+async function refurbishDrill(id) {
+  const drill = drillById(id);
+  if (!drill) return;
+  if (!(await confirmAsk('翻新完成並歸零進尺', `確定將 ${drill.code} 標記為已翻新、進尺損耗歸零並設為「在倉待命」？`))) return;
+  drill.wearMeters = 0;
+  drill.status = '在倉待命';
+  drill.updatedOn = today();
+  if (!Array.isArray(state.drillLogs)) state.drillLogs = [];
+  state.drillLogs.push({
+    id: newId('dl-'),
+    drillId: drill.id,
+    drillCode: drill.code,
+    at: trailStamp(),
+    kind: 'refurbish',
+    fromSite: drill.site,
+    toSite: drill.site,
+    deltaMeters: 0,
+    totalMeters: 0,
+    actorId: currentUserId(),
+    note: '完成翻新／更換耐磨件，累計進尺歸零重新計算',
+  });
+  commit();
+  toast(`${drill.code} 已完成翻新並歸零`);
+  render();
+}
+
+function openCasingModal(poolId, mode) {
+  const pool = (state.casingPools || []).find((p) => p.id === poolId);
+  if (!pool) return;
+  const dialog = document.getElementById('ask');
+  dialog.innerHTML = renderCasingActionDialog(pool, mode);
+  if (!dialog.open) dialog.showModal();
+}
+
+function inspectCasingPiece(poolId, pieceId) {
+  const pool = (state.casingPools || []).find((p) => p.id === poolId);
+  const piece = (pool?.pieces || []).find((x) => x.id === pieceId);
+  if (!pool || !piece) return;
+  const dialog = document.getElementById('ask');
+  dialog.innerHTML = renderCasingPieceDialog(pool, piece);
+  if (!dialog.open) dialog.showModal();
+}
+
+function submitCasingAction(poolId, mode) {
+  const pool = (state.casingPools || []).find((p) => p.id === poolId);
+  const form = document.getElementById('casing-action-form');
+  if (!pool || !form) return;
+  const fd = new FormData(form);
+  const site = String(fd.get('site') || '').trim();
+  const pickedIds = new Set(fd.getAll('pickId').map(String).filter(Boolean));
+  if (!site || !pickedIds.size) {
+    toast('請選擇地盤並至少勾選 1 支套管');
+    return;
+  }
+  const now = trailStamp();
+  const actorId = currentUserId();
+  const note = String(fd.get('note') || '').trim();
+  if (!Array.isArray(state.casingLogs)) state.casingLogs = [];
+
+  if (mode === 'dispatch') {
+    const moved = (pool.pieces || []).filter((x) => x.status === '在庫' && pickedIds.has(x.id));
+    if (!moved.length) return;
+    let sent = 0;
+    for (const p of moved) {
+      const len = Number(p.currentLength) || 0;
+      sent += len;
+      p.status = '地盤中';
+      p.site = site;
+      if (!Array.isArray(p.history)) p.history = [];
+      p.history.push({ at: now, kind: 'dispatch', site, prevLen: len, nextLen: len, loss: 0, actorId, note: note || `出車派送至 ${site}` });
+    }
+    state.casingLogs.push({
+      id: newId('cl-'),
+      poolId: pool.id,
+      diameter: pool.diameter,
+      at: now,
+      kind: 'dispatch',
+      site,
+      pcs: moved.length,
+      sentMeters: +sent.toFixed(2),
+      measuredMeters: 0,
+      lossMeters: 0,
+      scrappedPcs: 0,
+      scrappedMeters: 0,
+      actorId,
+      note: note || `派送 ${moved.map((p) => `${p.tag}(${p.currentLength.toFixed(1)}m)`).join('、')} 至 ${site}`,
+    });
+    toast(`已派送 ${pool.diameter} 套管 ${moved.length} 支（共 ${sent.toFixed(1)}m）至 ${site}`);
+  } else {
+    const picked = (pool.pieces || []).filter((x) => x.status === '地盤中' && x.site === site && pickedIds.has(x.id));
+    if (!picked.length) return;
+    let sent = 0;
+    let measuredTotal = 0;
+    let cutLossTotal = 0;
+    let scrapPcs = 0;
+    let scrapMeters = 0;
+    let returnedCount = 0;
+
+    for (const p of picked) {
+      const orig = Number(p.currentLength) || 0;
+      sent += orig;
+      if (!Array.isArray(p.history)) p.history = [];
+      const isScrap = fd.get(`scrap_${p.id}`) === '1';
+      const mVal = isScrap ? 0 : Math.min(orig, Math.max(0, Number(fd.get(`measured_${p.id}`)) || 0));
+      if (isScrap || mVal <= 0) {
+        scrapPcs += 1;
+        scrapMeters += orig;
+        p.status = '已報廢';
+        p.currentLength = 0;
+        p.site = site;
+        p.history.push({ at: now, kind: 'scrap', site, prevLen: orig, nextLen: 0, loss: orig, actorId, note: note || `由 ${site} 拉回檢驗後判定報廢` });
+      } else {
+        const cutLoss = Math.max(0, +(orig - mVal).toFixed(2));
+        measuredTotal += mVal;
+        cutLossTotal += cutLoss;
+        returnedCount += 1;
+        p.status = '在庫';
+        p.site = '屯門工場';
+        p.currentLength = +mVal.toFixed(2);
+        p.history.push({ at: now, kind: 'return', site, prevLen: orig, nextLen: p.currentLength, loss: cutLoss, actorId, note: note || `由 ${site} 回倉實測 ${p.currentLength.toFixed(1)}m（切損 ${cutLoss.toFixed(1)}m）` });
+      }
+    }
+
+    state.casingLogs.push({
+      id: newId('cl-'),
+      poolId: pool.id,
+      diameter: pool.diameter,
+      at: now,
+      kind: 'return',
+      site,
+      pcs: picked.length,
+      sentMeters: +sent.toFixed(2),
+      measuredMeters: +measuredTotal.toFixed(2),
+      lossMeters: +cutLossTotal.toFixed(2),
+      scrappedPcs: scrapPcs,
+      scrappedMeters: +scrapMeters.toFixed(2),
+      actorId,
+      note: note || `由 ${site} 逐支回倉 ${picked.length} 支（入倉 ${returnedCount} 支 / ${measuredTotal.toFixed(1)}m，切損 ${cutLossTotal.toFixed(1)}m，報廢 ${scrapPcs} 支）`,
+    });
+    toast(`已歸因 ${site} 並回倉入帳：入倉 ${returnedCount} 支 (${measuredTotal.toFixed(1)}m)，切損 ${cutLossTotal.toFixed(1)}m，報廢 ${scrapPcs} 支`);
+  }
+  commit();
+  const dialog = document.getElementById('ask');
+  if (dialog?.open) closeDialog(dialog);
+  render();
+}
+
+function openRodModal(poolId, mode) {
+  const pool = (state.rodPools || []).find((p) => p.id === poolId);
+  if (!pool) return;
+  const dialog = document.getElementById('ask');
+  dialog.innerHTML = renderRodActionDialog(pool, mode);
+  if (!dialog.open) dialog.showModal();
+}
+
+function submitRodAction(poolId, mode) {
+  const pool = (state.rodPools || []).find((p) => p.id === poolId);
+  if (!pool) return;
+  const data = readForm('rod-action-form');
+  const qty = Math.floor(Number(data.qty));
+  if (!Number.isFinite(qty) || qty <= 0) {
+    toast('請輸入大於 0 的枝數');
+    return;
+  }
+  if (!pool.sites) pool.sites = {};
+  if (!Array.isArray(state.rodLogs)) state.rodLogs = [];
+
+  const getQty = (loc) => (loc === '屯門工場' ? Number(pool.depotQty || 0) : Number(pool.sites[loc] || 0));
+  const setQty = (loc, val) => {
+    const clean = Math.max(0, Math.floor(val));
+    if (loc === '屯門工場') pool.depotQty = clean;
+    else if (clean <= 0) delete pool.sites[loc];
+    else pool.sites[loc] = clean;
+  };
+
+  if (mode === 'transfer') {
+    const from = data.fromSite;
+    const to = data.toSite;
+    if (!from || !to || from === to) {
+      toast('調出與調入地點不能相同');
+      return;
+    }
+    if (qty > getQty(from)) {
+      toast(`${from} 結存不足（現有 ${getQty(from)} 枝）`);
+      return;
+    }
+    setQty(from, getQty(from) - qty);
+    setQty(to, getQty(to) + qty);
+    state.rodLogs.push({
+      id: newId('rl-'),
+      poolId: pool.id,
+      rodName: pool.name,
+      at: trailStamp(),
+      kind: 'dispatch',
+      fromSite: from,
+      toSite: to,
+      qty,
+      actorId: currentUserId(),
+      note: String(data.note || '').trim() || `由 ${from} 批量調撥 ${qty} 枝至 ${to}`,
+    });
+    toast(`已批量調撥 ${qty} 枝（${from} → ${to}）`);
+  } else {
+    const kind = data.kind || 'repair';
+    const from = data.fromSite || '屯門工場';
+    if (kind === 'fixed') {
+      if (qty > Number(pool.repairQty || 0)) {
+        toast(`待修絲扣數量不足（現有 ${pool.repairQty} 枝）`);
+        return;
+      }
+      pool.repairQty -= qty;
+      pool.depotQty = Number(pool.depotQty || 0) + qty;
+      state.rodLogs.push({
+        id: newId('rl-'),
+        poolId: pool.id,
+        rodName: pool.name,
+        at: trailStamp(),
+        kind: 'fixed',
+        fromSite: '絲扣待修區',
+        toSite: '屯門工場',
+        qty,
+        actorId: currentUserId(),
+        note: String(data.note || '').trim() || `修復絲扣完成入倉 ${qty} 枝`,
+      });
+      toast(`已修復入倉 ${qty} 枝`);
+    } else {
+      if (qty > getQty(from)) {
+        toast(`${from} 結存不足（現有 ${getQty(from)} 枝）`);
+        return;
+      }
+      setQty(from, getQty(from) - qty);
+      if (kind === 'repair') pool.repairQty = Number(pool.repairQty || 0) + qty;
+      else pool.scrappedQty = Number(pool.scrappedQty || 0) + qty;
+      state.rodLogs.push({
+        id: newId('rl-'),
+        poolId: pool.id,
+        rodName: pool.name,
+        at: trailStamp(),
+        kind,
+        fromSite: from,
+        toSite: kind === 'repair' ? '絲扣待修區' : '報廢',
+        qty,
+        actorId: currentUserId(),
+        note: String(data.note || '').trim() || (kind === 'repair' ? `送修絲扣 ${qty} 枝` : `批量報廢 ${qty} 枝`),
+      });
+      toast(kind === 'repair' ? `已轉入待修絲扣 ${qty} 枝` : `已批量報廢 ${qty} 枝`);
+    }
+  }
+  commit();
+  const dialog = document.getElementById('ask');
+  if (dialog?.open) closeDialog(dialog);
+  render();
 }

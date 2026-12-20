@@ -501,3 +501,13 @@ export const ROLES = [
 
 export const SHIFT_START = 8 * 60;
 export const SHIFT_END = 18 * 60;
+
+export const DRILL_CATEGORIES = [
+  { code: 'BIT', prefix: 'BT', name: '鑽頭', en: 'Drill Bit', unit: 'm' },
+  { code: 'CLAMP', prefix: 'CL', name: '套管夾／鑽具夾', en: 'Casing Clamp / Gripper', unit: 'm' },
+  { code: 'DTH_HAMMER', prefix: 'HM', name: '潛孔衝擊器', en: 'DTH Hammer', unit: 'm' },
+  { code: 'BUCKET', prefix: 'BK', name: '岩心筒／撈砂斗', en: 'Core Barrel / Bucket', unit: 'm' },
+  { code: 'CHISEL', prefix: 'CH', name: '重錘／抓斗', en: 'Chisel / Grab', unit: 'm' },
+];
+
+export const DRILL_STATUSES = ['運作中', '在倉待命', '翻新維修', '報廢'];

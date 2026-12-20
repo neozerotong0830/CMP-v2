@@ -1,4 +1,5 @@
-import { CERT_FORMS } from './catalog.js';
+import { CERT_FORMS, DRILL_CATEGORIES } from './catalog.js';
+import { meterPunch } from './engines.js';
 import { certTiming, fmtMinutes, repairTotals, today } from './format.js';
 import { exportReferencedMedia, putMediaEntries } from './idb.js';
 import { staffIdsOf } from './store.js';
@@ -209,4 +210,184 @@ export function exportCertsCsv(state) {
       ];
     });
   triggerDownload(`certificates-${today()}.csv`, new Blob([buildCsv(headers, rows)], { type: 'text/csv;charset=utf-8' }));
+}
+
+export function parseCsv(text) {
+  const clean = String(text || '').replace(/^\uFEFF/, '');
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let inQuotes = false;
+  for (let i = 0; i < clean.length; i += 1) {
+    const ch = clean[i];
+    if (inQuotes) {
+      if (ch === '"' && clean[i + 1] === '"') {
+        cell += '"';
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(cell.trim());
+      cell = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && clean[i + 1] === '\n') i += 1;
+      row.push(cell.trim());
+      if (row.some((c) => c !== '')) rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+  row.push(cell.trim());
+  if (row.some((c) => c !== '')) rows.push(row);
+  return rows;
+}
+
+export function previewHoursCsvImport(state, csvText, defaultDate = today()) {
+  const grid = parseCsv(csvText);
+  if (grid.length < 2) throw new Error('EMPTY_CSV');
+  const header = grid[0].map((h) => h.toLowerCase());
+  const findCol = (patterns) => header.findIndex((h) => patterns.some((p) => h.includes(p)));
+  const codeIdx = findCol(['機械編號', '機號', '編號', 'code']);
+  const readIdx = findCol(['本次讀數', '最新讀數', '讀數', '機鐘', 'reading', 'hours']);
+  const dateIdx = findCol(['打卡日期', '日期', 'date']);
+  if (codeIdx < 0 || readIdx < 0) throw new Error('MISSING_COLUMNS');
+
+  const byCode = new Map((state.machines || []).map((m) => [String(m.code).toUpperCase(), m]));
+  const seen = new Set();
+  const rows = [];
+  let readyCount = 0;
+  let skipCount = 0;
+  let missingCount = 0;
+
+  for (let i = 1; i < grid.length; i += 1) {
+    const cols = grid[i];
+    const rawCode = String(cols[codeIdx] || '').trim().toUpperCase();
+    const rawReading = String(cols[readIdx] || '').replace(/,/g, '').trim();
+    const rawDate = dateIdx >= 0 && cols[dateIdx] ? String(cols[dateIdx]).trim().replace(/\//g, '-') : defaultDate;
+    if (!rawCode) continue;
+    const machine = byCode.get(rawCode);
+    if (!machine) {
+      missingCount += 1;
+      rows.push({ code: rawCode, date: rawDate, reading: rawReading, status: 'missing', note: '找不到此機械編號' });
+      continue;
+    }
+    if (seen.has(machine.id)) {
+      skipCount += 1;
+      rows.push({ code: machine.code, machineId: machine.id, date: rawDate, reading: rawReading, status: 'skip', note: '檔案內重複機號' });
+      continue;
+    }
+    if (rawReading === '') {
+      skipCount += 1;
+      rows.push({ code: machine.code, machineId: machine.id, date: rawDate, reading: '', status: 'skip', note: '讀數空白' });
+      continue;
+    }
+    const face = machine.meter == null || machine.meter === '' ? Number(machine.hours) || 0 : Number(machine.meter) || 0;
+    const punch = meterPunch(face, machine.hours, rawReading);
+    if (!punch || punch.run <= 0) {
+      skipCount += 1;
+      rows.push({
+        code: machine.code,
+        machineId: machine.id,
+        date: rawDate,
+        previous: face,
+        reading: rawReading,
+        status: 'skip',
+        note: '讀數未增加或無效',
+      });
+      continue;
+    }
+    seen.add(machine.id);
+    readyCount += 1;
+    rows.push({
+      code: machine.code,
+      machineId: machine.id,
+      date: /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : defaultDate,
+      previous: face,
+      reading: punch.reading,
+      run: punch.run,
+      cumulative: punch.cumulative,
+      replaced: punch.replaced,
+      status: 'ready',
+      note: punch.replaced ? '換新錶自動累計' : `+${punch.run} h`,
+    });
+  }
+  return { rows, readyCount, skipCount, missingCount };
+}
+
+export function applyHoursCsvImport(state, preview, newIdFn, trailRowFn) {
+  if (!Array.isArray(state.hourLogs)) state.hourLogs = [];
+  if (!Array.isArray(state.engineTrail)) state.engineTrail = [];
+  const machineMap = new Map((state.machines || []).map((m) => [m.id, m]));
+  let applied = 0;
+  for (const row of preview?.rows || []) {
+    if (row.status !== 'ready') continue;
+    const machine = machineMap.get(row.machineId);
+    if (!machine) continue;
+    machine.hours = row.cumulative;
+    machine.meter = row.reading;
+    const engine = (state.engines || []).find((e) => e.mountedMachineId === machine.id);
+    if (engine) {
+      engine.hours = (Number(engine.hours) || 0) + row.run;
+      if (trailRowFn) state.engineTrail.push(trailRowFn('hours', engine, machine, row.run));
+    }
+    state.hourLogs.push({
+      id: newIdFn('h-'),
+      date: row.date,
+      machineId: machine.id,
+      machineCode: machine.code,
+      previous: row.previous,
+      reading: row.reading,
+      replaced: Boolean(row.replaced),
+      runHours: row.run,
+      cumulative: row.cumulative,
+      engineId: engine?.id || '',
+    });
+    applied += 1;
+  }
+  return applied;
+}
+
+export function downloadHoursImportTemplate(state) {
+  const sample = (state.machines || [])
+    .filter((m) => m.status !== '停用' && Number(m.hours) > 0)
+    .slice(0, 10)
+    .map((m) => [today(), m.code, Number(m.hours) + 24]);
+  const headers = ['打卡日期', '機械編號', '本次讀數'];
+  triggerDownload(`hours-import-template-${today()}.csv`, new Blob([buildCsv(headers, sample)], { type: 'text/csv;charset=utf-8' }));
+}
+
+export function exportDrillsCsv(state) {
+  const catMap = new Map(DRILL_CATEGORIES.map((c) => [c.code, c.name]));
+  const machineMap = new Map((state.machines || []).map((m) => [m.id, m.code]));
+  const headers = ['鑽具編號', '類別', '名稱', '所屬公司', '工程類別', '尺寸規格', '序列號', '所在地盤', '配對鑽機', '狀態', '累計進尺(m)', '壽命上限(m)', '損耗率(%)', '備註'];
+  const rows = (state.drills || [])
+    .slice()
+    .sort((a, b) => a.code.localeCompare(b.code))
+    .map((d) => {
+      const pct = d.maxMeters ? Math.round((Number(d.wearMeters || 0) / Number(d.maxMeters)) * 100) : 0;
+      return [
+        d.code,
+        catMap.get(d.category) || d.category,
+        d.name,
+        d.company,
+        d.discipline,
+        d.spec,
+        d.serial,
+        d.site,
+        machineMap.get(d.mountedMachineId) || '—',
+        d.status,
+        d.wearMeters ?? 0,
+        d.maxMeters ?? 0,
+        `${pct}%`,
+        d.note || '',
+      ];
+    });
+  triggerDownload(`drills-${today()}.csv`, new Blob([buildCsv(headers, rows)], { type: 'text/csv;charset=utf-8' }));
 }

@@ -3,6 +3,8 @@ import {
   COMPANIES,
   DISCIPLINES,
   DOC_KINDS,
+  DRILL_CATEGORIES,
+  DRILL_STATUSES,
   REPAIR_TYPES,
   ROLES,
   SITE_PRESETS,
@@ -13,7 +15,9 @@ import {
   engineServiceInfo,
   engineStatusCode,
   engineStatusText,
+  machinePmInfo,
   meterPunch,
+  PM_TIERS,
 } from './engines.js';
 import {
   certTiming,
@@ -30,6 +34,7 @@ import {
   getState,
   localBytesUsed,
   machineById,
+  nextDrillCode,
   nextEngineCode,
   nextMachineCode,
   personById,
@@ -94,6 +99,90 @@ export function dueCertificates(state) {
     .sort((a, b) => a.timing.days - b.timing.days);
 }
 
+export function dueMachinePm(state) {
+  const rank = { D: 4, C: 3, B: 2, A: 1 };
+  const rows = [];
+  for (const machine of state.machines || []) {
+    const pm = machinePmInfo(machine);
+    if (!pm || (!pm.overdue && !pm.dueSoon)) continue;
+    rows.push({ machine, pm });
+  }
+  return rows.sort((a, b) => {
+    if (a.pm.overdue !== b.pm.overdue) return a.pm.overdue ? -1 : 1;
+    if (rank[b.pm.tier.code] !== rank[a.pm.tier.code]) return rank[b.pm.tier.code] - rank[a.pm.tier.code];
+    return a.pm.remaining - b.pm.remaining;
+  });
+}
+
+export function overhaulSchedule(state, refYear = Number(today().slice(0, 4))) {
+  const rows = [];
+  for (const m of state.machines || []) {
+    if (m.status === '停用') continue;
+    let raw = m.specs?.nextOverhaul ?? '';
+    if (!raw && Array.isArray(m.specList)) {
+      raw = m.specList.find((s) => /下次大維修/.test(s.label || ''))?.value || '';
+    }
+    const match = String(raw || '').match(/(20\d{2})/);
+    if (!match) continue;
+    const year = Number(match[1]);
+    if (year > refYear + 1) continue;
+    const stateCode = year < refYear ? 'overdue' : year === refYear ? 'due' : 'upcoming';
+    rows.push({
+      machine: m,
+      nextYear: year,
+      lastYear: String(m.specs?.overhaulYear || ''),
+      state: stateCode,
+    });
+  }
+  return rows.sort((a, b) => a.nextYear - b.nextYear || a.machine.code.localeCompare(b.machine.code));
+}
+
+export function meterWatchAlerts(state, refDate = today(), staleDays = 35) {
+  const latestByMachine = new Map();
+  const anomalyByMachine = new Map();
+  for (const log of state.hourLogs || []) {
+    const prev = latestByMachine.get(log.machineId);
+    if (!prev || String(log.date) > String(prev.date)) latestByMachine.set(log.machineId, log);
+    if (!log.replaced && Number(log.runHours) >= 400) {
+      const prevAnom = anomalyByMachine.get(log.machineId);
+      if (!prevAnom || Number(log.runHours) > Number(prevAnom.runHours)) {
+        anomalyByMachine.set(log.machineId, log);
+      }
+    }
+  }
+  const refMs = Date.parse(`${refDate}T00:00:00Z`);
+  const rows = [];
+  for (const m of state.machines || []) {
+    if (m.status === '停用' || !Number(m.hours)) continue;
+    const latest = latestByMachine.get(m.id);
+    const anom = anomalyByMachine.get(m.id);
+    if (anom) {
+      rows.push({
+        machine: m,
+        kind: 'jump',
+        days: 0,
+        lastDate: anom.date,
+        detail: `單次暴增 +${Number(anom.runHours).toLocaleString('en-HK')}h`,
+      });
+      continue;
+    }
+    if (!latest) continue;
+    const lastMs = Date.parse(`${latest.date}T00:00:00Z`);
+    if (!Number.isFinite(lastMs) || !Number.isFinite(refMs)) continue;
+    const days = Math.floor((refMs - lastMs) / 86400000);
+    if (days >= staleDays) {
+      rows.push({
+        machine: m,
+        kind: 'stale',
+        days,
+        lastDate: latest.date,
+        detail: `已逾 ${days} 日未打卡`,
+      });
+    }
+  }
+  return rows.sort((a, b) => (a.kind === 'jump' ? -1 : b.kind === 'jump' ? 1 : b.days - a.days));
+}
+
 export function renderRoute(route, extras) {
   const [section, id, action] = route.parts;
   const { state } = extras;
@@ -144,15 +233,19 @@ export function renderRoute(route, extras) {
   if (section === 'papers') return renderPapers(state, route, extras);
   if (section === 'dept') return renderDept(state);
   if (section === 'users') return renderUsers(state, route.query, extras);
-  if (section === 'drills') return renderLater('鑽具', 'Drilling Tool', '鑽具規格、鑽頭損耗與地盤調撥模組將於第二階段開放。');
-  if (section === 'electrical') return renderLater('電器', 'Electrical Equipment', '發電機、配電箱及定期絕緣測試紀錄將於第二階段開放。');
-  if (section === 'tools') return renderLater('地盤工具', 'Site Tool', '地盤工具領用、歸還與盤點模組將於第二階段開放。');
+  if (section === 'drills' && id === 'new') return renderDrillForm(state, null, extras);
+  if (section === 'drills' && action === 'edit') return renderDrillForm(state, findDrill(state, id), extras);
+  if (section === 'drills' && id) return renderDrillDetail(state, findDrill(state, id), extras);
+  if (section === 'drills') return renderDrillList(state, route.query, extras);
+  if (section === 'electrical') return renderLater('電器', 'Electrical Equipment', '發電機、配電箱及定期絕緣測試紀錄將於第三階段開放。');
+  if (section === 'tools') return renderLater('地盤工具', 'Site Tool', '地盤工具領用、歸還與盤點模組將於第三階段開放。');
   if (section === 'stores') return renderStores();
   return renderMissing();
 }
 
 export function renderAlertSheet(state) {
   const rows = dueCertificates(state);
+  const pmRows = dueMachinePm(state).slice(0, 10);
   const logistics = state.people.filter((person) => person.role === 'logistics').map((person) => person.name);
   const body = rows.length
     ? `<ul class="ef-records">${rows.map(({ cert, timing }) => {
@@ -167,10 +260,25 @@ export function renderAlertSheet(state) {
         </a></li>`;
       }).join('')}</ul>`
     : '<p class="ef-empty" style="padding-inline: var(--ef-pad)">現時沒有到期或將到期的證書。</p>';
+  const pmBody = pmRows.length
+    ? `<ul class="ef-records">${pmRows
+        .map(({ machine, pm }) => {
+          const when = pm.overdue ? `已超期 ${num(Math.abs(pm.remaining))}h` : `餘 ${num(pm.remaining)}h`;
+          return `<li><a class="ef-record" href="#/machines/${esc(machine.code)}">
+            <span class="ef-tag${pm.overdue || pm.tier.code === 'D' || pm.tier.code === 'C' ? ' is-current' : ''}">${esc(pm.tier.code)} 級</span>
+            <span class="ef-field">${esc(when)}</span>
+            <span class="name">${esc(machine.code)} · ${esc(pm.tier.short)}</span>
+            <span class="ef-field">${num(pm.nextAt)}h</span>
+          </a></li>`;
+        })
+        .join('')}</ul>`
+    : '<p class="ef-empty" style="padding-inline: var(--ef-pad)">現時沒有即將到達機鐘保養里程碑的機械。</p>';
   return `<div class="body"><div class="grab"></div>
-    <header><span class="ef-pair"><span class="ef-eyebrow slash">Compliance Alerts</span><span>證書續期提醒 (${rows.length})</span></span></header>
-    <p class="ef-lede" style="padding-inline: var(--ef-pad); margin-top: 0.25rem; margin-bottom: 0.75rem">負責跟進後勤：${esc(logistics.join('、') || '後勤組')}。</p>
+    <header><span class="ef-pair"><span class="ef-eyebrow slash">Compliance &amp; PM Alerts</span><span>證書與分級保養提醒 (${rows.length + pmRows.length})</span></span></header>
+    <p class="ef-lede" style="padding-inline: var(--ef-pad); margin-top: 0.25rem; margin-bottom: 0.5rem">法定證書到期 (${rows.length}) · 負責跟進後勤：${esc(logistics.join('、') || '後勤組')}。</p>
     ${body}
+    <p class="ef-eyebrow slash" style="padding-inline: var(--ef-pad); margin-top: 1rem">Machine PM Tiers // 機鐘分級保養預警 (${pmRows.length})</p>
+    ${pmBody}
     <p class="ef-actions" style="margin-top:0.75rem">
       <button class="ef-btn" type="button" data-act="enable-notify">開啟桌面推播</button>
       <button class="ef-btn go" type="button" data-close>關閉</button>
@@ -206,12 +314,14 @@ export function renderDataVault(state) {
       <label class="file-btn"><span class="ef-btn" style="width:100%;justify-content:center">匯入 JSON 備份還原</span><input type="file" accept=".json,application/json" data-backup-import aria-label="匯入 JSON 備份還原"></label>
     </div>
 
-    <p class="ef-eyebrow slash">02 / Excel CSV Reports (UTF-8 BOM)</p>
+    <p class="ef-eyebrow slash">02 / Excel CSV Reports &amp; Batch Import (UTF-8 BOM)</p>
     <div class="vault-grid">
       <button class="ef-btn small" type="button" data-act="export-csv" data-kind="machines">匯出機械名冊 (.csv)</button>
       <button class="ef-btn small" type="button" data-act="export-csv" data-kind="repairs">匯出維修工單月報 (.csv)</button>
       <button class="ef-btn small" type="button" data-act="export-csv" data-kind="hours">匯出機鐘打卡明細 (.csv)</button>
       <button class="ef-btn small" type="button" data-act="export-csv" data-kind="certs">匯出證書合規清單 (.csv)</button>
+      <button class="ef-btn small" type="button" data-act="download-hours-template">下載機鐘匯入範本 (.csv)</button>
+      <label class="file-btn"><span class="ef-btn small go" style="width:100%;justify-content:center">批次匯入機鐘 (.csv)</span><input type="file" accept=".csv,text/csv" data-hours-csv-import aria-label="批次匯入機鐘 CSV"></label>
     </div>
 
     <p class="ef-eyebrow slash">03 / Endfield Signal Accent</p>
@@ -222,6 +332,40 @@ export function renderDataVault(state) {
     <p class="ef-actions">
       <button class="ef-btn danger small" type="button" data-act="reset-data">清除並恢復示例</button>
       <button class="ef-btn" type="button" data-close>關閉</button>
+    </p>
+  </div>`;
+}
+
+export function renderHoursImportPreview(preview) {
+  const rows = (preview?.rows || [])
+    .slice(0, 80)
+    .map((r) => {
+      const cls = r.status === 'ready' ? 'is-ok' : r.status === 'missing' ? 'is-alert' : '';
+      const label = r.status === 'ready' ? r.note : r.note;
+      return `<tr>
+        <td><span class="ef-tag${r.status === 'ready' ? ' is-current' : ''}">${esc(r.code)}</span></td>
+        <td>${esc(r.date || '—')}</td>
+        <td class="num">${r.previous != null ? num(r.previous) : '—'}</td>
+        <td class="num">${r.reading !== '' && r.reading != null ? esc(r.reading) : '—'}</td>
+        <td><span class="ef-state ${cls}">${esc(label)}</span></td>
+      </tr>`;
+    })
+    .join('');
+  const extra = (preview?.rows?.length || 0) > 80 ? `<p class="ef-field" style="margin-top:0.5rem">僅預覽前 80 列，共解析 ${preview.rows.length} 列。</p>` : '';
+  return `<div class="ef-panel vault-panel">
+    <p class="ef-eyebrow slash">Batch Telemetry Import // CSV Diff Preview</p>
+    <h2>批次匯入機鐘差異預覽</h2>
+    <p class="ef-lede" style="margin-bottom:0.75rem">可寫入 <strong>${preview.readyCount}</strong> 台 · 略過 <strong>${preview.skipCount}</strong> 列 · 查無編號 <strong>${preview.missingCount}</strong> 列。</p>
+    <div class="meter-scroll" style="max-height:20rem">
+      <table class="ef-table">
+        <thead><tr><th>機號</th><th>日期</th><th class="num">上次讀數</th><th class="num">本次讀數</th><th>狀態 / 增量</th></tr></thead>
+        <tbody>${rows || '<tr><td colspan="5">沒有可解析的資料列。</td></tr>'}</tbody>
+      </table>
+    </div>
+    ${extra}
+    <p class="ef-actions" style="margin-top:0.9rem">
+      ${preview.readyCount ? `<button class="ef-btn go" type="button" data-act="confirm-hours-import">確認寫入 ${preview.readyCount} 台機鐘</button>` : ''}
+      <button class="ef-btn" type="button" data-close>取消</button>
     </p>
   </div>`;
 }
@@ -246,6 +390,15 @@ export function renderSpotlight(state, q = '') {
       name: `${e.manufacturer} ${e.model}`,
       meta: `${num(e.hours)} 小時`,
       href: `#/engines/${encodeURIComponent(e.code)}`,
+    });
+  }
+  for (const d of state.drills || []) {
+    items.push({
+      tag: d.code,
+      kind: '鑽具',
+      name: `${d.name} · ${d.spec}`,
+      meta: `${d.site} · ${d.status}`,
+      href: `#/drills/${encodeURIComponent(d.code)}`,
     });
   }
   for (const r of state.repairs || []) {
@@ -329,6 +482,8 @@ function renderOverview(state) {
     .slice(0, 5);
 
   // Live Endfield Alert Ticker items
+  const overhauls = overhaulSchedule(state);
+  const duePm = dueMachinePm(state);
   const tickerEntries = [
     ...due.slice(0, 5).map(({ cert, timing }) => {
       const m = machineById(cert.machineId);
@@ -336,6 +491,11 @@ function renderOverview(state) {
       const badge = timing.state === 'expired' ? `過期 ${Math.abs(timing.days)}D` : `餘 ${timing.days}D`;
       return `<li><a href="#/papers/cert/${esc(cert.id)}"><b>${esc(badge)}</b><span>${esc(m?.code || '—')} · ${esc(f?.name || cert.form)} (${esc(cert.number)})</span></a></li>`;
     }),
+    ...duePm.slice(0, 4).map(({ machine, pm }) => {
+      const badge = pm.overdue ? `${pm.tier.code}級超期` : `${pm.tier.code}級餘${pm.remaining}h`;
+      return `<li><a href="#/machines/${esc(machine.code)}"><b>${esc(badge)}</b><span>${esc(machine.code)} · ${esc(pm.tier.short)} (目標 ${num(pm.nextAt)}h)</span></a></li>`;
+    }),
+    ...overhauls.filter((o) => o.state !== 'upcoming').slice(0, 4).map((o) => `<li><a href="#/machines/${esc(o.machine.code)}"><b>大維修 ${o.nextYear}</b><span>${esc(o.machine.code)} · ${esc(o.machine.site)} (${o.state === 'overdue' ? '已逾期' : '今年排期'})</span></a></li>`),
     ...openRepairs.slice(0, 4).map((r) => {
       const sub = repairSubject(state, r);
       return `<li><a href="#/repairs/${esc(r.number)}"><b>維修中</b><span>${esc(r.number)} · ${esc(sub.code)} ${esc(r.sessions?.at(-1)?.location || '')}</span></a></li>`;
@@ -500,9 +660,11 @@ function renderFleet(state, query = {}) {
   const typeBars = rankedTypes
     .map(({ t, n }) => {
       const hasRepair = machines.some((m) => m.type === t.code && m.status === '維修中');
-      const ratio = Math.max(0.08, n / maxTypeCount).toFixed(3);
+      const ratio = Math.max(0.06, n / maxTypeCount).toFixed(3);
       return `<li class="${hasRepair ? 'is-here' : ''}" style="--v:${ratio}" title="${esc(t.name)} (${esc(t.code)})：${n} 台">
-        <a href="#/machines/type/${esc(t.code)}${companyQs}" style="color:inherit;text-decoration:none">${esc(t.code)}·${n}</a>
+        <b class="bar-val">${n}</b>
+        <span>${esc(t.code)}</span>
+        <a class="bar-hit" href="#/machines/type/${esc(t.code)}${companyQs}" aria-label="${esc(t.name)} (${esc(t.code)})：${n} 台"></a>
       </li>`;
     })
     .join('');
@@ -528,16 +690,67 @@ function renderFleet(state, query = {}) {
   const maxHrs = Math.max(1, ...topHoursUnits.map((m) => Number(m.hours) || 0));
   const topBars = topHoursUnits
     .map((m) => {
-      const ratio = Math.max(0.08, (Number(m.hours) || 0) / maxHrs).toFixed(3);
+      const hrs = Number(m.hours) || 0;
+      const ratio = Math.max(0.06, hrs / maxHrs).toFixed(3);
       const isAlert = m.status === '維修中';
-      const isHigh = (Number(m.hours) || 0) >= 10000;
+      const isHigh = hrs >= 10000;
+      const shortHrs = hrs >= 1000 ? `${(hrs / 1000).toFixed(1)}k` : `${hrs}`;
       return `<li class="${isAlert ? 'is-here' : ''}${isHigh ? ' is-over' : ''}" style="--v:${ratio}" title="${esc(m.code)} (${esc(m.site)})：${num(m.hours)} 小時 · ${esc(m.status)}">
-        <a href="#/machines/${encodeURIComponent(m.code)}" style="color:inherit;text-decoration:none">${esc(m.code)}</a>
+        <b class="bar-val">${shortHrs}</b>
+        <span>${esc(m.code)}</span>
+        <a class="bar-hit" href="#/machines/${encodeURIComponent(m.code)}" aria-label="${esc(m.code)}：${num(m.hours)} 小時"></a>
       </li>`;
     })
     .join('');
 
   const scopeTitle = activeCompany ? `${activeCompany} 機隊 ${machines.length} 台` : `全機隊 ${machines.length} 台`;
+
+  const scopedPmDue = dueMachinePm(state).filter(({ machine }) => scopedIds.has(machine.id));
+  const pmDueList = scopedPmDue.length
+    ? `<ul class="ef-records">${scopedPmDue
+        .slice(0, 12)
+        .map(({ machine, pm }) => {
+          const when = pm.overdue ? `已超期 ${num(Math.abs(pm.remaining))}h` : `餘 ${num(pm.remaining)}h`;
+          const alert = pm.overdue || pm.tier.code === 'D' || pm.tier.code === 'C';
+          return `<li><a class="ef-record" href="#/machines/${esc(machine.code)}">
+            <span class="ef-tag${alert ? ' is-current' : ''}">${esc(machine.code)}</span>
+            <span class="pm-tier-badge is-tier-${pm.tier.code.toLowerCase()}">${esc(pm.tier.short)}</span>
+            <span class="name">${esc(machine.site)} · 目標 ${num(pm.nextAt)}h (${esc(pm.tier.summary)})</span>
+            <span class="ef-state ${pm.overdue ? 'is-alert' : ''}">${esc(when)}</span>
+          </a></li>`;
+        })
+        .join('')}</ul>`
+    : '<p class="ef-empty">此範圍內暫無即將到達 250h / 500h / 1,000h / 2,000h 保養節點的機械。</p>';
+
+  const scopedOverhauls = overhaulSchedule(state).filter((o) => scopedIds.has(o.machine.id));
+  const overhaulList = scopedOverhauls.length
+    ? `<ul class="ef-records">${scopedOverhauls
+        .slice(0, 10)
+        .map((o) => {
+          const badge = o.state === 'overdue' ? '已逾期' : o.state === 'due' ? '今年到期' : '明年排期';
+          const cls = o.state === 'upcoming' ? '' : 'is-alert';
+          return `<li><a class="ef-record" href="#/machines/${esc(o.machine.code)}">
+            <span class="ef-tag${o.state === 'overdue' ? ' is-current' : ''}">${esc(o.machine.code)}</span>
+            <span class="ef-state ${cls}">${o.nextYear} · ${badge}</span>
+            <span class="name">${esc(typeOf(o.machine.type, state)?.short || o.machine.type)} · ${esc(o.machine.site)}${o.lastYear ? ` (上次 ${esc(o.lastYear)})` : ''}</span>
+            <span class="ef-field">${num(o.machine.hours)} h</span>
+          </a></li>`;
+        })
+        .join('')}</ul>`
+    : '<p class="ef-empty">此範圍內暫無即將到期的大維修排程。</p>';
+
+  const scopedMeterAlerts = meterWatchAlerts(state).filter((a) => scopedIds.has(a.machine.id));
+  const meterAlertList = scopedMeterAlerts.length
+    ? `<ul class="ef-records">${scopedMeterAlerts
+        .slice(0, 10)
+        .map((a) => `<li><a class="ef-record" href="#/hours?machine=${esc(a.machine.code)}">
+          <span class="ef-tag${a.kind === 'jump' ? ' is-current' : ''}">${esc(a.machine.code)}</span>
+          <span class="ef-state ${a.kind === 'jump' ? 'is-alert' : ''}">${esc(a.detail)}</span>
+          <span class="name">${esc(a.machine.site)} · 上次打卡 ${esc(fmtDate(a.lastDate))}</span>
+          <span class="ef-field">去打卡 →</span>
+        </a></li>`)
+        .join('')}</ul>`
+    : '<p class="ef-empty">所有計時設備近期機鐘打卡正常，無異常暴增。</p>';
 
   return `${head('設備總覽', 'AIC Fleet Telemetry', `${scopeTitle} · ${allScopedTypes.length} 類機種 · 累計 ${hours.toLocaleString('en-HK')} 小時`)}
     <div class="fleet-company-bar ef-panel hud-corner" role="navigation" aria-label="按公司篩選設備總覽">
@@ -609,6 +822,28 @@ function renderFleet(state, query = {}) {
         <section class="ef-panel hud-corner fleet-chart-panel" style="margin-top:0">
           <h2><span class="ef-pair"><span class="ef-eyebrow slash">High-Runtime Watchlist</span><span>${activeCompany ? `${esc(activeCompany)} 高時數監控機組` : '高時數重點監控機組'} Top 14（頂標 = 超過 10,000 小時）</span></span></h2>
           ${topBars ? `<ol class="ef-bars" style="margin-top:1.1rem">${topBars}</ol>` : '<p class="ef-empty">此公司暫無計時設備。</p>'}
+        </section>
+      </div>
+
+      <section class="ef-panel hud-corner" style="margin-top:1.15rem">
+        <h2>
+          <span class="ef-pair">
+            <span class="ef-eyebrow slash">Hour-Based PM Schedule</span>
+            <span>機鐘分級保養建議與臨期清單 (${scopedPmDue.length} 台 · 250h A級 / 500h B級 / 1,000h C級 / 2,000h D級)</span>
+          </span>
+          <a href="#/hours">更新機鐘 →</a>
+        </h2>
+        ${pmDueList}
+      </section>
+
+      <div class="fleet-cols">
+        <section class="ef-panel hud-corner">
+          <h2><span class="ef-pair"><span class="ef-eyebrow slash">Overhaul Schedule</span><span>年度大維修排程預警 (${scopedOverhauls.length})</span></span> <a href="#/machines?view=all">全部機械 →</a></h2>
+          ${overhaulList}
+        </section>
+        <section class="ef-panel hud-corner">
+          <h2><span class="ef-pair"><span class="ef-eyebrow slash">Meter Watchlist</span><span>機鐘漏打卡與異常跳升 (${scopedMeterAlerts.length})</span></span> <a href="#/hours">批次打卡 →</a></h2>
+          ${meterAlertList}
         </section>
       </div>
 
@@ -793,7 +1028,7 @@ function renderMachineCodes(state, type, query, extras) {
           const animDelay = Math.min(idx, 10);
           return `<li class="unit-card hud-corner${alert ? ' is-alert' : ''} ef-in-come" style="--i:${animDelay}" data-search-row>
             <div class="unit-head">
-              <a class="ef-tag${idx === 0 ? ' is-current' : ''}" href="#/machines/${esc(m.code)}">${esc(m.code)}</a>
+              <a class="ef-tag${alert ? ' is-current' : ''}" href="#/machines/${esc(m.code)}">${esc(m.code)}</a>
               <span class="ef-state ${stateClass(m.status)}">${esc(m.status)}</span>
             </div>
             <div>
@@ -934,6 +1169,38 @@ const DOSSIER_ICONS = {
   power: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 1.8 3.8 9h4l-1 5.2L12.2 7h-4L9 1.8Z"/></svg>',
   gear: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.5"/><path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M12.4 3.6l-1.2 1.2M4.8 11.2l-1.2 1.2"/></svg>',
 };
+
+function renderMachinePmAdvisor(machine) {
+  const pm = machinePmInfo(machine);
+  if (!pm) return '';
+  const statusBadge = pm.overdue
+    ? `<span class="ef-state is-alert">已超期 ${num(Math.abs(pm.remaining))} 小時</span>`
+    : pm.dueSoon
+      ? `<span class="ef-state is-alert">即將到達 · 餘 ${num(pm.remaining)} 小時</span>`
+      : `<span class="ef-field">距離下次保養尚餘 ${num(pm.remaining)} 小時</span>`;
+  const listHtml = pm.tier.checklist.map((item) => `<li>${esc(item)}</li>`).join('');
+  return `<section class="ef-panel hud-corner pm-advisor">
+    <h2 class="dossier-panel-head">
+      <span class="ef-pair">
+        <span class="ef-eyebrow slash">Preventive Maintenance // 機鐘分級保養建議</span>
+        <span>${esc(pm.tier.name)}</span>
+      </span>
+      <a class="ef-btn small go" href="#/repairs/new?machine=${esc(machine.code)}&pm=${esc(pm.tier.code)}">+ 按此級別開立保養單</a>
+    </h2>
+    <div class="pm-advisor-top">
+      <span class="pm-tier-badge is-tier-${pm.tier.code.toLowerCase()}">${esc(pm.tier.short)}</span>
+      <span class="ef-field">目標里程碑：<strong>${num(pm.nextAt)} 小時</strong>（目前 ${num(pm.current)} 小時）</span>
+      ${statusBadge}
+    </div>
+    <div class="ef-progress" role="progressbar" aria-valuenow="${Math.round(pm.share * 100)}" style="--p:${pm.share.toFixed(3)}; margin: 0.65rem 0 0.75rem">
+      <span class="ef-eyebrow">本輪 250h 保養週期進度 (${num(pm.lastAt)} → ${num(pm.nextAt)}h)</span>
+      <span class="ef-field">${Math.round(pm.share * 100)}%</span>
+      <i></i>
+    </div>
+    <p class="pm-advisor-summary">${esc(pm.tier.summary)} — 建議檢修項目：</p>
+    <ul class="pm-checklist">${listHtml}</ul>
+  </section>`;
+}
 
 function specMeta(label) {
   const map = {
@@ -1179,7 +1446,8 @@ function renderMachine(state, machine, extras = {}) {
           <a class="ef-btn small dossier-act-dark" href="#/hours?machine=${esc(machine.code)}">+ 紀錄機鐘</a>
         </h2>
         ${hoursBody}
-      </section>`;
+      </section>
+      ${renderMachinePmAdvisor(machine)}`;
   } else if (activeTab === 'repairs') {
     tabContent = `<section class="ef-panel hud-corner">
       <h2>
@@ -1240,6 +1508,7 @@ function renderMachine(state, machine, extras = {}) {
             </div>
           </div>
           <div class="dossier-banner-acts">
+            <button class="ef-btn small dossier-act-dark" type="button" data-act="print-page">列印 / PDF</button>
             <a class="ef-btn small dossier-act-dark" href="#/map?at=${esc(machine.code)}">地圖定位</a>
             <a class="ef-btn small dossier-act-dark" href="#/machines/${esc(machine.code)}/edit">編輯</a>
             <button class="ef-btn small dossier-act-danger" type="button" data-act="delete-machine" data-id="${esc(machine.id)}">刪除</button>
@@ -2402,6 +2671,7 @@ function renderRepair(state, repair) {
         </div>
         <div class="wo-banner-actions">
           ${openActions}
+          <button class="ef-btn small" type="button" data-act="print-page">列印工單 / PDF</button>
           <a class="ef-btn small" href="${subject.href}">開啟設備檔案 →</a>
           <button class="ef-btn small danger" type="button" data-act="delete-repair" data-id="${esc(repair.id)}">刪除工單</button>
         </div>
@@ -2466,9 +2736,9 @@ function renderRepairForm(state, extras) {
     const kinds = [
       ['machine', '機械設備 (Machines)', '選擇此類型 →'],
       ['engine', '動力引擎 (Engines)', '選擇此類型 →'],
-      ['drill', '鑽具設備', '第二階段開放'],
-      ['tool', '地盤工具', '第二階段開放'],
-      ['electrical', '電器設備', '第二階段開放'],
+      ['drill', '鑽具設備 (Drilling Tools)', '選擇此類型 →'],
+      ['electrical', '電器設備', '即將開放'],
+      ['tool', '地盤工具', '即將開放'],
     ];
     const cards = kinds
       .map(([kind, name, action]) => {
@@ -2479,16 +2749,27 @@ function renderRepairForm(state, extras) {
     body = `<p class="ef-lede">請選擇這次維修或保養的目標設備類型。</p><div class="kind-grid">${cards}</div>`;
   } else if (step === 2) {
     const pickingEngine = draft.assetKind === 'engine';
+    const pickingDrill = draft.assetKind === 'drill';
     const picker = extras.repairPicker || { q: '', type: '', site: '' };
     const selectedId = continuing
       ? pickingEngine
         ? repair?.engineId
-        : repair?.machineId
+        : pickingDrill
+          ? repair?.drillId
+          : repair?.machineId
       : pickingEngine
         ? draft.engineId || state.engines?.[0]?.id || ''
-        : draft.machineId || state.machines?.[0]?.id || '';
+        : pickingDrill
+          ? draft.drillId || state.drills?.[0]?.id || ''
+          : draft.machineId || state.machines?.[0]?.id || '';
     const matchedOpen = selectedId
-      ? openRepairs.filter((item) => (pickingEngine ? item.assetKind === 'engine' && item.engineId === selectedId : item.assetKind !== 'engine' && item.machineId === selectedId))
+      ? openRepairs.filter((item) =>
+          pickingEngine
+            ? item.assetKind === 'engine' && item.engineId === selectedId
+            : pickingDrill
+              ? item.assetKind === 'drill' && item.drillId === selectedId
+              : item.assetKind !== 'engine' && item.assetKind !== 'drill' && item.machineId === selectedId,
+        )
       : [];
     const continues = matchedOpen
       .map((item) => {
@@ -2498,9 +2779,9 @@ function renderRepairForm(state, extras) {
       })
       .join('');
 
-    const selectName = pickingEngine ? 'engineId' : 'machineId';
+    const selectName = pickingEngine ? 'engineId' : pickingDrill ? 'drillId' : 'machineId';
     const openByAsset = new Set(
-      openRepairs.map((r) => (r.assetKind === 'engine' ? `e:${r.engineId}` : `m:${r.machineId}`)),
+      openRepairs.map((r) => (r.assetKind === 'engine' ? `e:${r.engineId}` : r.assetKind === 'drill' ? `d:${r.drillId}` : `m:${r.machineId}`)),
     );
 
     let selectedSummary = '尚未選擇設備';
@@ -2509,7 +2790,39 @@ function renderRepairForm(state, extras) {
     let totalPoolCount = 0;
     let shownCount = 0;
 
-    if (pickingEngine) {
+    if (pickingDrill) {
+      const drills = (state.drills || []).slice().sort((a, b) => a.code.localeCompare(b.code));
+      const picked = drills.find((d) => d.id === selectedId);
+      if (picked) {
+        selectedSummary = `<span class="dossier-engine-badge">${esc(picked.code)}</span> <strong>${esc(picked.name)}</strong> <span class="ef-field">· ${esc(picked.site)} · ${esc(picked.spec)}</span>`;
+      }
+      const qNeedle = String(picker.q || '').trim().toLowerCase();
+      totalPoolCount = drills.length;
+      cardsHtml = drills
+        .map((d) => {
+          const hasOpen = openByAsset.has(`d:${d.id}`);
+          const searchStr = `${d.code} ${d.name} ${d.spec} ${d.site} ${d.company}`.toLowerCase();
+          const hide = Boolean(qNeedle && !searchStr.includes(qNeedle));
+          if (!hide) shownCount += 1;
+          const on = d.id === selectedId;
+          return `<label class="repair-pick-card${on ? ' is-selected' : ''}${hasOpen ? ' is-repairing' : ''}" data-search="${esc(searchStr)}"${hide ? ' hidden' : ''}>
+            <input type="radio" name="${selectName}" value="${esc(d.id)}" data-repair-asset${on ? ' checked' : ''}>
+            <div class="repair-pick-top">
+              <span class="repair-pick-code">${esc(d.code)}</span>
+              <span class="ef-state ${d.status === '翻新維修' ? 'is-alert' : ''}">${esc(d.status)}</span>
+            </div>
+            <div class="repair-pick-name">${esc(d.name)}</div>
+            <div class="repair-pick-meta">${esc(d.site)} · ${num(d.wearMeters)}/${num(d.maxMeters)}m</div>
+          </label>`;
+        })
+        .join('');
+      filterBar = `<div class="repair-pick-bar">
+        <label class="ef-search" style="margin:0;flex:1 1 16rem">
+          <input type="search" data-repair-search value="${esc(picker.q)}" placeholder="輸入鑽具編號 (DR-HM01)、名稱、規格或地盤..." aria-label="搜尋鑽具">
+        </label>
+        <span class="ef-field" id="repair-pick-count">顯示 ${shownCount} / ${totalPoolCount} 件</span>
+      </div>`;
+    } else if (pickingEngine) {
       const engines = (state.engines || []).slice().sort((a, b) => a.code.localeCompare(b.code));
       const picked = engines.find((e) => e.id === selectedId);
       if (picked) {
@@ -2858,14 +3171,20 @@ export function renderMapCard(machine, state = getState(), sites = null) {
   if (!machine) {
     const topSites = (sites || groupMachinesBySite(state, state?.machines || [])).slice(0, 8);
     const leaderboard = topSites
-      .map(
-        (s) => `<li><button type="button" class="ef-record" data-act="site-focus" data-site="${esc(s.name)}">
+      .map((s) => {
+        const statusParts = [];
+        if (s.repairing) statusParts.push(`修 ${s.repairing}`);
+        const certAlerts = Math.max(0, (s.alerts || 0) - (s.repairing || 0));
+        if (certAlerts > 0) statusParts.push(`警 ${certAlerts}`);
+        else if (!s.repairing && s.alerts) statusParts.push(`警 ${s.alerts}`);
+        const statusLabel = statusParts.length ? statusParts.join(' · ') : '正常';
+        return `<li><button type="button" class="ef-record" data-act="site-focus" data-site="${esc(s.name)}">
           <span class="ef-tag${s.alerts ? ' is-current' : ''}">${s.count} 台</span>
           <span class="name"><strong>${esc(s.name)}</strong></span>
-          <span class="ef-field">${s.repairing ? `修 ${s.repairing}` : '正常'}</span>
+          <span class="ef-field">${esc(statusLabel)}</span>
           <span class="ef-field">定位 →</span>
-        </button></li>`,
-      )
+        </button></li>`;
+      })
       .join('');
     return `<p class="ef-eyebrow slash">HK Sector Overview</p>
       <h2>全港工區部署排行</h2>
@@ -2920,13 +3239,54 @@ function renderPapers(state, route, extras) {
       <p class="ef-empty" id="list-empty" ${groups ? 'hidden' : ''}>還沒有文件。</p>`;
   }
   const due = dueCertificates(state);
-  const statutory = state.certificates.filter((item) => certForm(item.form)?.group === 'statutory');
-  const env = state.certificates.filter((item) => certForm(item.form)?.group === 'env');
+  const allCerts = state.certificates || [];
+  const cstatus = route.query?.cstatus || '';
+  const cgroup = route.query?.cgroup || '';
+  const expiredCount = allCerts.filter((c) => certTiming(c).state === 'expired').length;
+  const dueSoonCount = allCerts.filter((c) => certTiming(c).state === 'due').length;
+  const okCount = allCerts.filter((c) => ['ok', 'none'].includes(certTiming(c).state)).length;
+
+  let scopedCerts = allCerts;
+  if (cstatus === 'expired') scopedCerts = scopedCerts.filter((c) => certTiming(c).state === 'expired');
+  else if (cstatus === 'due') scopedCerts = scopedCerts.filter((c) => certTiming(c).state === 'due');
+  else if (cstatus === 'ok') scopedCerts = scopedCerts.filter((c) => ['ok', 'none'].includes(certTiming(c).state));
+  if (cgroup === 'statutory' || cgroup === 'env') {
+    scopedCerts = scopedCerts.filter((c) => certForm(c.form)?.group === cgroup);
+  }
+
+  const pageSize = 30;
+  const searchActive = Boolean(String(extras.q || '').trim());
+  const showAll = route.query?.all === '1' || searchActive || scopedCerts.length <= pageSize;
+  const totalPages = Math.max(1, Math.ceil(scopedCerts.length / pageSize));
+  const currentPage = Math.min(totalPages, Math.max(1, Number(route.query?.page) || 1));
+  const pagedCerts = showAll ? scopedCerts : scopedCerts.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+
+  const statutory = pagedCerts.filter((item) => certForm(item.form)?.group === 'statutory');
+  const env = pagedCerts.filter((item) => certForm(item.form)?.group === 'env');
   const block = (title, items) =>
     items.length
       ? `<section class="group"><h3 class="ef-group-head"><span>${title}</span><span class="ef-field">${items.length} 份</span></h3><ul class="ef-records">${items.map((item) => certRecord(state, item)).join('')}</ul></section>`
       : '';
-  return `${head('法定及環保證書', 'Compliance Certificates', `共 ${state.certificates.length} 份 · 自動追蹤表格一至七、NRMM 及 QPME`)}
+  const pager =
+    scopedCerts.length > pageSize && !searchActive
+      ? `<div class="pager-bar">
+          <span class="ef-field">${showAll ? `顯示全部 ${scopedCerts.length} 份` : `第 ${currentPage} / ${totalPages} 頁 · 顯示 ${(currentPage - 1) * pageSize + 1}–${Math.min(currentPage * pageSize, scopedCerts.length)} / 共 ${scopedCerts.length} 份`}</span>
+          <span class="ef-actions">
+            ${!showAll ? `<button class="ef-btn small" type="button" data-act="filter" data-key="page" data-value="${Math.max(1, currentPage - 1)}"${currentPage <= 1 ? ' disabled' : ''}>← 上一頁</button>
+            <button class="ef-btn small" type="button" data-act="filter" data-key="page" data-value="${Math.min(totalPages, currentPage + 1)}"${currentPage >= totalPages ? ' disabled' : ''}>下一頁 →</button>
+            <button class="ef-btn small" type="button" data-act="filter" data-key="all" data-value="1">顯示全部 (${scopedCerts.length})</button>` : `<button class="ef-btn small" type="button" data-act="filter" data-key="all" data-value="">恢復分頁 (每頁 ${pageSize} 份)</button>`}
+          </span>
+        </div>`
+      : '';
+  const certFilters = `<div class="papers-filter-bar" role="group" aria-label="證書狀態篩選">
+      <button type="button" class="ef-chip${!cstatus ? ' is-active' : ''}" data-act="filter" data-key="cstatus" data-value="">全部狀態 <span class="n">${allCerts.length}</span></button>
+      <button type="button" class="ef-chip${cstatus === 'expired' ? ' is-active' : ''}" data-act="filter" data-key="cstatus" data-value="expired">已過期 <span class="n">${expiredCount}</span></button>
+      <button type="button" class="ef-chip${cstatus === 'due' ? ' is-active' : ''}" data-act="filter" data-key="cstatus" data-value="due">即將到期 <span class="n">${dueSoonCount}</span></button>
+      <button type="button" class="ef-chip${cstatus === 'ok' ? ' is-active' : ''}" data-act="filter" data-key="cstatus" data-value="ok">正常有效 <span class="n">${okCount}</span></button>
+      <button type="button" class="ef-chip${cgroup === 'statutory' ? ' is-active' : ''}" data-act="filter" data-key="cgroup" data-value="${cgroup === 'statutory' ? '' : 'statutory'}">法定表格 1–7</button>
+      <button type="button" class="ef-chip${cgroup === 'env' ? ' is-active' : ''}" data-act="filter" data-key="cgroup" data-value="${cgroup === 'env' ? '' : 'env'}">環保 NRMM / QPME</button>
+    </div>`;
+  return `${head('法定及環保證書', 'Compliance Certificates', `共 ${allCerts.length} 份 · 自動追蹤表格一至七、NRMM 及 QPME`)}
     <div class="papers-bar">
       ${mode}
       <p class="ef-actions">
@@ -2935,9 +3295,11 @@ function renderPapers(state, route, extras) {
       </p>
     </div>
     ${due.length ? `<p class="ef-notice" data-flag="續期預警" style="margin-bottom:1rem">現有 ${due.length} 份證書已過期或即將到期，請後勤組安排檢驗續期。</p>` : ''}
+    ${certFilters}
     ${searchBox('搜尋證書編號、表格名稱或機械編號...', extras.q)}
     <div id="list-slot">${block('法定起重機械證書（勞工處表格一至七）', statutory)}${block('環保署核准標籤（NRMM / QPME）', env)}</div>
-    <p class="ef-empty" id="list-empty" hidden>沒有符合的證書。</p>`;
+    <p class="ef-empty" id="list-empty" ${scopedCerts.length ? 'hidden' : ''}>沒有符合的證書。</p>
+    ${pager}`;
 }
 
 function renderCertForm(state, cert, extras) {
@@ -2967,6 +3329,7 @@ function renderCertForm(state, cert, extras) {
       ${cert?.href ? `<p class="ef-actions"><button class="ef-btn small" type="button" data-act="preview-doc" data-id="${esc(cert.id)}" data-source="cert">預覽現有掃描檔</button></p>` : ''}
       <p class="ef-actions">
         <button class="ef-btn go" type="button" data-act="save-cert" data-id="${esc(cert?.id || '')}">保存證書</button>
+        ${cert ? `<button class="ef-btn" type="button" data-act="renew-cert" data-id="${esc(cert.id)}">一鍵續期 (+1 年)</button>` : ''}
         ${cert ? `<button class="ef-btn danger" type="button" data-act="delete-cert" data-id="${esc(cert.id)}">刪除這份證書</button>` : ''}
         <a class="ef-btn" href="#/papers">取消</a>
       </p>
@@ -3049,8 +3412,12 @@ function renderDept(state) {
     </div>`;
   };
 
-  const depotCount = people.filter((p) => p.division === 'Depot Operation').length;
-  const siteCount = people.filter((p) => p.division === 'Site Operation').length;
+  const depotTotal = people.filter((p) => p.division === 'Depot Operation').length;
+  const siteTotal = people.filter((p) => p.division === 'Site Operation').length;
+  const depotCounted = counted.filter((p) => p.division === 'Depot Operation').length;
+  const siteCounted = counted.filter((p) => p.division === 'Site Operation').length;
+  const depotCount = depotTotal === depotCounted ? `${depotTotal}` : `${depotCounted} / 含編制外 ${depotTotal}`;
+  const siteCount = siteTotal === siteCounted ? `${siteTotal}` : `${siteCounted} / 含編制外 ${siteTotal}`;
   const mgmtCount = counted.filter((p) => p.division === 'Management').length;
   const totalCounted = counted.length || 1;
   const depotPct = ((counted.filter((p) => p.division === 'Depot Operation').length / totalCounted) * 100).toFixed(1);
@@ -3228,9 +3595,690 @@ function renderUsers(state, query, extras) {
       <p class="ef-actions" style="margin-top:1rem"><a class="ef-btn go" href="#/users?person=new">+ 登記新人員</a></p>`;
   return `${head('用戶與人員名冊', 'Personnel Directory', `共 ${state.people.length} 位在職人員`)}
     <div class="dept-layout">
-      <div><ul class="ef-records user-records">${rows}</ul></div>
+      <div class="user-list-col">
+        ${searchBox('搜尋姓名、職位、角色或公司...', extras.q)}
+        <div id="list-slot"><ul class="ef-records user-records">${rows}</ul></div>
+        <p class="ef-empty" id="list-empty" hidden>沒有符合條件的人員。</p>
+      </div>
       <section class="ef-panel hud-corner">${panel}</section>
     </div>`;
+}
+
+function drillCatOf(code) {
+  return DRILL_CATEGORIES.find((c) => c.code === code) || DRILL_CATEGORIES[0];
+}
+
+function findDrill(state, code) {
+  return (state.drills || []).find((d) => d.code === code) || null;
+}
+
+export function drillWearInfo(drill) {
+  const wear = Math.max(0, Number(drill?.wearMeters) || 0);
+  const max = Math.max(1, Number(drill?.maxMeters) || 500);
+  const ratio = Math.min(1, wear / max);
+  const pct = Math.round((wear / max) * 100);
+  return {
+    wear,
+    max,
+    ratio,
+    pct,
+    overdue: pct >= 100,
+    highWear: pct >= 80 && pct < 100,
+    needsAlert: pct >= 80 || drill?.status === '翻新維修',
+  };
+}
+
+function renderDrillList(state, query = {}, extras = {}) {
+  const activeTab = ['casings', 'rods', 'numbered'].includes(query.tab) ? query.tab : 'casings';
+  const casings = state.casingPools || [];
+  const rods = state.rodPools || [];
+  const numbered = (state.drills || []).slice().sort((a, b) => a.code.localeCompare(b.code));
+
+  const piecesOf = (p) => (Array.isArray(p.pieces) ? p.pieces : []);
+  const activePiecesOf = (p) => piecesOf(p).filter((x) => x.status !== '已報廢');
+  const depotPiecesOf = (p) => piecesOf(p).filter((x) => x.status === '在庫');
+  const sitePiecesOf = (p) => piecesOf(p).filter((x) => x.status === '地盤中');
+  const scrapPiecesOf = (p) => piecesOf(p).filter((x) => x.status === '已報廢');
+  const sumLen = (arr) => arr.reduce((a, x) => a + (Number(x.currentLength) || 0), 0);
+  const sumLossOf = (p) =>
+    piecesOf(p).reduce((acc, x) => acc + Math.max(0, (Number(x.initialLength) || 8) - (Number(x.currentLength) || 0)), 0);
+
+  const totalCasingPcs = casings.reduce((s, p) => s + activePiecesOf(p).length, 0);
+  const totalCasingMeters = casings.reduce((s, p) => s + sumLen(activePiecesOf(p)), 0);
+  const totalRodQty = rods.reduce(
+    (s, p) => s + (Number(p.depotQty) || 0) + Object.values(p.sites || {}).reduce((a, b) => a + (Number(b) || 0), 0),
+    0,
+  );
+  const numberedAlerts = numbered.filter((d) => drillWearInfo(d).needsAlert && d.status !== '報廢').length;
+
+  const tabBar = `<div class="dossier-tabs" role="tablist" aria-label="鑽具三軌管理模式" style="margin-bottom:1rem">
+    <a class="dossier-tab" role="tab" aria-selected="${activeTab === 'casings'}" href="#/drills?tab=casings">01 套管單支追蹤池（起始 8m · 損耗至報廢）<span class="tab-badge">${num(totalCasingPcs)} 支 · ${totalCasingMeters.toFixed(0)}m</span></a>
+    <a class="dossier-tab" role="tab" aria-selected="${activeTab === 'rods'}" href="#/drills?tab=rods">02 鑽桿批量池（千枝級 · 按枝數）<span class="tab-badge">${num(totalRodQty)} 枝</span></a>
+    <a class="dossier-tab" role="tab" aria-selected="${activeTab === 'numbered'}" href="#/drills?tab=numbered">03 獨立編號鑽具（鑽頭 / 夾 / 衝擊器）<span class="tab-badge${numberedAlerts ? ' is-alert' : ''}">${numbered.length} 件</span></a>
+  </div>`;
+
+  let bodyHtml = '';
+
+  if (activeTab === 'casings') {
+    const depotPcsTotal = casings.reduce((s, p) => s + depotPiecesOf(p).length, 0);
+    const depotTotal = casings.reduce((s, p) => s + sumLen(depotPiecesOf(p)), 0);
+    const sitePcsTotal = casings.reduce((s, p) => s + sitePiecesOf(p).length, 0);
+    const siteTotal = casings.reduce((s, p) => s + sumLen(sitePiecesOf(p)), 0);
+    const lossTotal = casings.reduce((s, p) => s + sumLossOf(p), 0);
+    const scrapPcsTotal = casings.reduce((s, p) => s + scrapPiecesOf(p).length, 0);
+    const logs = (state.casingLogs || []).slice().sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 12);
+
+    const renderPieceButtons = (poolId, arr, isScrap = false) =>
+      arr
+        .slice()
+        .sort((a, b) => (Number(b.currentLength) || 0) - (Number(a.currentLength) || 0))
+        .map((piece) => {
+          const n = Number(piece.currentLength) || 0;
+          const cls = isScrap ? 'is-scrap' : n < 6.0 ? 'is-short' : n >= 7.8 ? 'is-full' : 'is-mid';
+          const label = isScrap ? `${piece.tag} · 廢` : `${n.toFixed(1)}m`;
+          const title = isScrap
+            ? `${piece.tag} 已報廢（終點：${piece.site || '工場'}）· 點擊查看全程履歷`
+            : `${piece.tag} · 現長 ${n.toFixed(1)}m / 起始 ${piece.initialLength}m（點選查看地盤損耗履歷）`;
+          return `<button type="button" class="casing-piece-chip ${cls}" data-act="inspect-casing-piece" data-pool="${esc(poolId)}" data-piece="${esc(piece.id)}" title="${esc(title)}">${esc(label)}</button>`;
+        })
+        .join('');
+
+    const poolCards = casings
+      .map((p) => {
+        const depotArr = depotPiecesOf(p);
+        const siteArr = sitePiecesOf(p);
+        const scrapArr = scrapPiecesOf(p);
+        const depotM = sumLen(depotArr);
+        const siteM = sumLen(siteArr);
+        const usablePcs = depotArr.length + siteArr.length;
+        const usableMeters = depotM + siteM;
+        const avgLen = usablePcs > 0 ? (usableMeters / usablePcs).toFixed(2) : '0.00';
+        const shortCount = [...depotArr, ...siteArr].filter((x) => Number(x.currentLength) < 6.0).length;
+        const lost = sumLossOf(p);
+
+        const bySite = new Map();
+        for (const piece of siteArr) {
+          const st = piece.site || '未指派地盤';
+          if (!bySite.has(st)) bySite.set(st, []);
+          bySite.get(st).push(piece);
+        }
+
+        const locBlocks = [
+          `<div class="casing-loc-block">
+            <div class="casing-loc-head">
+              <strong>屯門工場（在庫）</strong>
+              <span class="ef-field">${depotArr.length} 支 · ${depotM.toFixed(1)} m</span>
+            </div>
+            <div class="casing-piece-grid">${depotArr.length ? renderPieceButtons(p.id, depotArr) : '<span class="ef-field">工場暫無庫存</span>'}</div>
+          </div>`,
+          ...[...bySite.entries()].map(
+            ([st, arr]) => `<div class="casing-loc-block">
+              <div class="casing-loc-head">
+                <strong>${esc(st)}</strong>
+                <span class="ef-field">${arr.length} 支 · ${sumLen(arr).toFixed(1)} m</span>
+              </div>
+              <div class="casing-piece-grid">${renderPieceButtons(p.id, arr)}</div>
+            </div>`,
+          ),
+          scrapArr.length
+            ? `<div class="casing-loc-block is-scrap-block">
+                <div class="casing-loc-head">
+                  <strong>已報廢套管檔案（點擊追溯最後損耗地盤）</strong>
+                  <span class="ef-field">${scrapArr.length} 支已報廢</span>
+                </div>
+                <div class="casing-piece-grid">${renderPieceButtons(p.id, scrapArr, true)}</div>
+              </div>`
+            : '',
+        ].join('');
+
+        return `<section class="ef-panel hud-corner">
+          <div class="dossier-panel-head" style="margin-bottom:0.65rem">
+            <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap">
+              <span class="ef-tag is-current">${esc(p.diameter)}</span>
+              <strong>${esc(p.wallType)}</strong>
+              <span class="ef-field">${esc(p.company)} · 均長 ${avgLen}m / 起始 ${p.stdLength || 8}m${shortCount ? ` · 短節(&lt;6m) ${shortCount} 支` : ''}</span>
+            </div>
+            <div class="ef-actions" style="margin:0">
+              <button class="ef-btn small" type="button" data-act="open-casing-modal" data-mode="dispatch" data-id="${esc(p.id)}">選支派送地盤</button>
+              <button class="ef-btn small go" type="button" data-act="open-casing-modal" data-mode="return" data-id="${esc(p.id)}">回倉逐支量度</button>
+            </div>
+          </div>
+          <div class="repair-summary" style="margin-bottom:0.75rem">
+            <div class="ef-panel"><span class="ef-eyebrow">總可用套管</span><p class="kpi-num" style="margin-top:0.2rem;font-size:1.25rem">${num(usablePcs)} 支 <small>${usableMeters.toFixed(1)}m</small></p></div>
+            <div class="ef-panel"><span class="ef-eyebrow">屯門工場在庫</span><p class="kpi-num" style="margin-top:0.2rem;font-size:1.25rem">${num(depotArr.length)} 支 <small>${depotM.toFixed(1)}m</small></p></div>
+            <div class="ef-panel"><span class="ef-eyebrow">地盤使用中</span><p class="kpi-num" style="margin-top:0.2rem;font-size:1.25rem">${num(siteArr.length)} 支 <small>${siteM.toFixed(1)}m</small></p></div>
+            <div class="ef-panel"><span class="ef-eyebrow">累計損耗 / 報廢</span><p class="kpi-num" style="margin-top:0.2rem;font-size:1.15rem">-${lost.toFixed(1)}m <small>(廢 ${num(scrapArr.length)} 支)</small></p></div>
+          </div>
+          <div class="casing-legend">
+            <span><i class="casing-piece-chip is-full"></i> ≥ 7.8m 滿長</span>
+            <span><i class="casing-piece-chip is-mid"></i> 6.0–7.7m 正常損耗</span>
+            <span><i class="casing-piece-chip is-short"></i> &lt; 6.0m 短節預警</span>
+            <span><i class="casing-piece-chip is-scrap"></i> 已報廢（點擊任意色塊查該支完整地盤損耗史）</span>
+          </div>
+          <div class="casing-loc-list">${locBlocks}</div>
+          ${p.note ? `<p class="ef-field" style="margin:0.55rem 0 0">備註：${esc(p.note)}</p>` : ''}
+        </section>`;
+      })
+      .join('');
+
+    const logRows = logs
+      .map((l) => {
+        const actor = personById(l.actorId);
+        const isRet = l.kind === 'return';
+        return `<tr>
+          <td>${esc(fmtStamp(l.at))}</td>
+          <td><span class="ef-tag${isRet ? ' is-current' : ''}">${esc(l.diameter)}</span></td>
+          <td><span class="ef-state ${l.scrappedPcs > 0 || l.scrappedMeters > 0 ? 'is-alert' : ''}">${isRet ? '回倉量度' : '出車派送'}</span></td>
+          <td>${esc(l.site)}</td>
+          <td class="num">${num(l.pcs || 0)} 支 · ${Number(l.sentMeters).toFixed(1)}m</td>
+          <td class="num">${isRet ? `${Number(l.measuredMeters).toFixed(1)} m` : '—'}</td>
+          <td class="num">${l.lossMeters > 0 || l.scrappedMeters > 0 ? `-${(Number(l.lossMeters) + Number(l.scrappedMeters)).toFixed(1)}m${l.scrappedPcs ? ` (廢${l.scrappedPcs}支)` : ''}` : '0'}</td>
+          <td>${esc(actor?.name || '—')}</td>
+          <td>${esc(l.note || '—')}</td>
+        </tr>`;
+      })
+      .join('');
+
+    bodyHtml = `<section class="kpi-grid" aria-label="套管長度池概況">
+        <div class="kpi-card hud-corner is-signal"><div class="kpi-top"><span class="ef-eyebrow slash">Total Casings</span><span class="ef-tag is-current">總可用套管</span></div><p class="kpi-num">${num(totalCasingPcs)}<small>支 · ${totalCasingMeters.toFixed(1)} m</small></p><p class="kpi-sub">點選任意一支即可追溯地盤損耗至報廢</p></div>
+        <div class="kpi-card hud-corner"><div class="kpi-top"><span class="ef-eyebrow slash">On Sites</span><span class="ef-tag">地盤服役中</span></div><p class="kpi-num">${num(sitePcsTotal)}<small>支 · ${siteTotal.toFixed(1)} m</small></p><p class="kpi-sub">分佈於各鑽孔樁工區</p></div>
+        <div class="kpi-card hud-corner"><div class="kpi-top"><span class="ef-eyebrow slash">Depot Stock</span><span class="ef-tag">屯門工場待命</span></div><p class="kpi-num">${num(depotPcsTotal)}<small>支 · ${depotTotal.toFixed(1)} m</small></p><p class="kpi-sub">點選具體長度即可裝車派送</p></div>
+        <div class="kpi-card hud-corner"><div class="kpi-top"><span class="ef-eyebrow slash">Cut &amp; Scrap</span><span class="ef-state is-alert">累計損耗／報廢</span></div><p class="kpi-num">${lossTotal.toFixed(1)}<small>m · 廢 ${num(scrapPcsTotal)} 支</small></p><p class="kpi-sub">完整保留報廢套管地盤歸因紀錄</p></div>
+      </section>
+      <div class="stack" style="margin-top:0.75rem">${poolCards}</div>
+      <section class="ef-panel hud-corner" style="margin-top:1rem">
+        <h2><span class="ef-pair"><span class="ef-eyebrow slash">Return Measurement Ledger</span><span>近期套管出車與回倉量度流水帳 (${logs.length})</span></span></h2>
+        ${logRows ? `<div class="ef-table-wrap"><table class="ef-table"><thead><tr><th>時間</th><th>口徑</th><th>動作</th><th>關聯地盤</th><th class="num">派送/拉回</th><th class="num">回倉實測</th><th class="num">切損/報廢</th><th>檢驗員</th><th>備註</th></tr></thead><tbody>${logRows}</tbody></table></div>` : '<p class="ef-empty">暫無套管出入流水紀錄。</p>'}
+      </section>`;
+  } else if (activeTab === 'rods') {
+    const depotRods = rods.reduce((s, p) => s + (Number(p.depotQty) || 0), 0);
+    const siteRods = rods.reduce((s, p) => s + Object.values(p.sites || {}).reduce((a, b) => a + (Number(b) || 0), 0), 0);
+    const repairRods = rods.reduce((s, p) => s + (Number(p.repairQty) || 0), 0);
+    const logs = (state.rodLogs || []).slice().sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 12);
+
+    const rodCards = rods
+      .map((p) => {
+        const onSites = Object.entries(p.sites || {}).filter(([, q]) => Number(q) > 0);
+        const siteSum = onSites.reduce((a, [, q]) => a + Number(q), 0);
+        const total = (Number(p.depotQty) || 0) + siteSum;
+        const pills = onSites.length
+          ? onSites.map(([st, q]) => `<span class="ef-chip">${esc(st)} <b>${num(q)} 枝</b></span>`).join('')
+          : '<span class="ef-field">現時全部在屯門工場</span>';
+        return `<section class="ef-panel hud-corner">
+          <div class="dossier-panel-head" style="margin-bottom:0.65rem">
+            <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap">
+              <span class="ef-tag is-current">${esc(p.discipline)}</span>
+              <strong>${esc(p.name)}</strong>
+              <span class="ef-field">${esc(p.spec)} · ${esc(p.company)}</span>
+            </div>
+            <div class="ef-actions" style="margin:0">
+              <button class="ef-btn small go" type="button" data-act="open-rod-modal" data-mode="transfer" data-id="${esc(p.id)}">批量調撥出車</button>
+              <button class="ef-btn small" type="button" data-act="open-rod-modal" data-mode="adjust" data-id="${esc(p.id)}">批量報損 / 修復</button>
+            </div>
+          </div>
+          <div class="repair-summary" style="margin-bottom:0.75rem">
+            <div class="ef-panel"><span class="ef-eyebrow">可用總枝數</span><p class="kpi-num" style="margin-top:0.2rem;font-size:1.35rem">${num(total)}<small>枝</small></p></div>
+            <div class="ef-panel"><span class="ef-eyebrow">屯門工場在庫</span><p class="kpi-num" style="margin-top:0.2rem;font-size:1.35rem">${num(p.depotQty)}<small>枝</small></p></div>
+            <div class="ef-panel"><span class="ef-eyebrow">地盤分佈總數</span><p class="kpi-num" style="margin-top:0.2rem;font-size:1.35rem">${num(siteSum)}<small>枝</small></p></div>
+            <div class="ef-panel"><span class="ef-eyebrow">待修絲扣 / 已報廢</span><p class="kpi-num" style="margin-top:0.2rem;font-size:1.15rem">${num(p.repairQty)} 待修 · ${num(p.scrappedQty)} 廢</p></div>
+          </div>
+          <div class="filters" style="margin:0">
+            <span class="filter-label">// 各地盤結存：</span>
+            ${pills}
+          </div>
+        </section>`;
+      })
+      .join('');
+
+    const logRows = logs
+      .map((l) => {
+        const actor = personById(l.actorId);
+        const kindLabel = l.kind === 'dispatch' ? '批量調撥' : l.kind === 'repair' ? '送修絲扣' : l.kind === 'fixed' ? '修復入倉' : '批量報廢';
+        return `<tr>
+          <td>${esc(fmtStamp(l.at))}</td>
+          <td><strong>${esc(l.rodName)}</strong></td>
+          <td><span class="ef-state ${l.kind === 'scrap' ? 'is-alert' : ''}">${esc(kindLabel)}</span></td>
+          <td>${esc(l.fromSite)} → ${esc(l.toSite)}</td>
+          <td class="num"><strong>${num(l.qty)} 枝</strong></td>
+          <td>${esc(actor?.name || '—')}</td>
+          <td>${esc(l.note || '—')}</td>
+        </tr>`;
+      })
+      .join('');
+
+    bodyHtml = `<section class="kpi-grid" aria-label="鑽桿批量池概況">
+        <div class="kpi-card hud-corner is-signal"><div class="kpi-top"><span class="ef-eyebrow slash">Total Rods</span><span class="ef-tag is-current">可用鑽桿總量</span></div><p class="kpi-num">${num(totalRodQty)}<small>枝</small></p><p class="kpi-sub">千枝級大宗批量按規格與地盤管控</p></div>
+        <div class="kpi-card hud-corner"><div class="kpi-top"><span class="ef-eyebrow slash">On Sites</span><span class="ef-tag">地盤作業結存</span></div><p class="kpi-num">${num(siteRods)}<small>枝</small></p><p class="kpi-sub">分佈於 DTH / SI / BP 各工區</p></div>
+        <div class="kpi-card hud-corner"><div class="kpi-top"><span class="ef-eyebrow slash">Depot Stock</span><span class="ef-tag">工場待命庫存</span></div><p class="kpi-num">${num(depotRods)}<small>枝</small></p><p class="kpi-sub">可隨時整批調撥支援地盤</p></div>
+        <div class="kpi-card hud-corner"><div class="kpi-top"><span class="ef-eyebrow slash">Thread Repair</span><span class="ef-state ${repairRods ? 'is-alert' : ''}">待修絲扣</span></div><p class="kpi-num">${num(repairRods)}<small>枝</small></p><p class="kpi-sub">工場車床翻修絲扣中</p></div>
+      </section>
+      <div class="stack" style="margin-top:0.75rem">${rodCards}</div>
+      <section class="ef-panel hud-corner" style="margin-top:1rem">
+        <h2><span class="ef-pair"><span class="ef-eyebrow slash">Bulk Movement Log</span><span>鑽桿批量調撥與報損流水帳 (${logs.length})</span></span></h2>
+        ${logRows ? `<div class="ef-table-wrap"><table class="ef-table"><thead><tr><th>時間</th><th>鑽桿規格</th><th>動作</th><th>流向</th><th class="num">數量</th><th>人員</th><th>備註</th></tr></thead><tbody>${logRows}</tbody></table></div>` : '<p class="ef-empty">暫無鑽桿調撥紀錄。</p>'}
+      </section>`;
+  } else {
+    const activeCat = query.cat || '';
+    const activeCompany = query.company || '';
+    const activeStatus = query.status || '';
+    const filtered = numbered.filter(
+      (d) =>
+        (!activeCat || d.category === activeCat) &&
+        (!activeCompany || d.company === activeCompany) &&
+        (!activeStatus || d.status === activeStatus),
+    );
+    const catChips = [
+      ['', '全部類別', numbered.length],
+      ...DRILL_CATEGORIES.map((c) => [c.code, c.name, numbered.filter((d) => d.category === c.code).length]),
+    ];
+    const compChips = [
+      ['', '全部公司', numbered.length],
+      ...COMPANIES.map((c) => [c, c, numbered.filter((d) => d.company === c).length]),
+    ];
+    const statusChips = [
+      ['', '全部狀態', numbered.length],
+      ...DRILL_STATUSES.map((s) => [s, s, numbered.filter((d) => d.status === s).length]),
+    ];
+    const cards = filtered
+      .map((d, idx) => {
+        const cat = drillCatOf(d.category);
+        const wear = drillWearInfo(d);
+        const host = d.mountedMachineId ? machineById(d.mountedMachineId) : null;
+        const isAlert = wear.overdue || d.status === '翻新維修';
+        const wearLabel = wear.overdue ? `已達上限 ${wear.pct}%` : wear.highWear ? `高損耗 ${wear.pct}%` : `${wear.pct}%`;
+        return `<li data-search-row class="ef-in-come" style="--i:${Math.min(idx, 10)}">
+          <a class="unit-card${isAlert ? ' is-alert' : ''}" href="#/drills/${esc(d.code)}">
+            <div class="unit-head">
+              <span class="ef-tag${isAlert ? ' is-current' : ''}">${esc(d.code)}</span>
+              <span class="ef-state ${isAlert || wear.highWear ? 'is-alert' : ''}">${esc(d.status)}</span>
+            </div>
+            <div>
+              <h3 class="unit-title">${esc(d.name)}</h3>
+              <p class="unit-sub">${esc(cat.name)} · ${esc(d.spec)}</p>
+            </div>
+            <div class="ef-progress" aria-hidden="true" style="--p:${wear.ratio.toFixed(2)}">
+              <span class="ef-eyebrow">進尺損耗 (${num(wear.wear)} / ${num(wear.max)} m)</span>
+              <span class="ef-field">${esc(wearLabel)}</span>
+              <i></i>
+            </div>
+            <div class="unit-meta">
+              <div><small>Site</small><strong>${esc(d.site)}</strong></div>
+              <div><small>Paired Rig</small><strong>${host ? esc(host.code) : '獨立 / 在倉'}</strong></div>
+            </div>
+            <div class="unit-foot">
+              <span class="ef-field">${esc(d.company)} · ${esc(d.discipline)}</span>
+              <span class="ef-field">檢視與調撥 →</span>
+            </div>
+          </a>
+        </li>`;
+      })
+      .join('');
+
+    bodyHtml = `<div class="view-toolbar">
+        ${searchBox('搜尋編號 (DR-BT01 / DR-CL01)、名稱、規格、地盤或配對鑽機...', extras.q)}
+        <div class="toolbar-right">
+          <button class="ef-btn small" type="button" data-act="export-csv" data-kind="drills">匯出編號鑽具 (.csv)</button>
+          <a class="ef-btn go small" href="#/drills/new">+ 登記編號鑽具</a>
+        </div>
+      </div>
+      ${chipRow('鑽具類別', catChips, 'cat', activeCat)}
+      ${chipRow('所屬公司', compChips, 'company', activeCompany)}
+      ${chipRow('當前狀態', statusChips, 'status', activeStatus)}
+      <div id="list-slot">${cards ? `<ul class="machine-grid">${cards}</ul>` : ''}</div>
+      <p class="ef-empty" id="list-empty" ${cards ? 'hidden' : ''}>沒有符合篩選條件的獨立編號鑽具。</p>`;
+  }
+
+  return `${head('鑽具設備管理', 'Drilling Tools // 3-Track System', '套管無編號按回倉實測米數 · 鑽桿千枝級批量池 · 鑽頭／夾／衝擊器獨立編號')}
+    ${tabBar}
+    ${bodyHtml}`;
+}
+
+export function renderCasingPieceDialog(pool, piece) {
+  if (!pool || !piece) return '';
+  const hist = (piece.history || []).slice().reverse();
+  const siteLossMap = new Map();
+  for (const h of piece.history || []) {
+    if ((h.kind === 'return' || h.kind === 'scrap') && Number(h.loss) > 0) {
+      siteLossMap.set(h.site || '未知地盤', +((siteLossMap.get(h.site || '未知地盤') || 0) + Number(h.loss)).toFixed(2));
+    }
+  }
+  const siteLossPills = [...siteLossMap.entries()]
+    .map(([st, loss]) => `<span class="ef-chip is-active">${esc(st)} <b>-${loss.toFixed(1)} m</b></span>`)
+    .join('');
+  const initLen = Number(piece.initialLength) || 8;
+  const curLen = Number(piece.currentLength) || 0;
+  const totalLost = Math.max(0, +(initLen - curLen).toFixed(2));
+  const remainShare = Math.max(0, Math.min(1, curLen / initLen));
+
+  const rows = hist
+    .map((h) => {
+      const actor = personById(h.actorId);
+      const kindMap = { init: '新管入倉', dispatch: '派送地盤', return: '回倉量度', scrap: '判定報廢' };
+      const cls = h.kind === 'scrap' ? 'is-alert' : h.kind === 'return' && h.loss > 0 ? 'is-alert' : '';
+      return `<tr>
+        <td>${esc(fmtStamp(h.at))}</td>
+        <td><span class="ef-state ${cls}">${esc(kindMap[h.kind] || h.kind)}</span></td>
+        <td><strong>${esc(h.site || '—')}</strong></td>
+        <td class="num">${Number(h.prevLen).toFixed(1)} → ${Number(h.nextLen).toFixed(1)}m</td>
+        <td class="num">${h.loss > 0 ? `-${Number(h.loss).toFixed(1)}m` : '0'}</td>
+        <td>${esc(actor?.name || '—')}</td>
+        <td>${esc(h.note || '—')}</td>
+      </tr>`;
+    })
+    .join('');
+
+  return `<div class="ef-panel vault-panel">
+    <p class="ef-eyebrow slash">Single Casing Lifecycle // ${esc(pool.diameter)}</p>
+    <h2><span class="ef-tag is-current">${esc(piece.tag)}</span> 單支全生命週期損耗追蹤 <span class="ef-state ${piece.status === '已報廢' ? 'is-alert' : ''}">${esc(piece.status)}</span></h2>
+    <div class="repair-summary" style="margin:0.75rem 0">
+      <div class="ef-panel"><span class="ef-eyebrow">起始長度</span><p class="kpi-num" style="margin-top:0.2rem;font-size:1.25rem">${initLen.toFixed(1)}<small>m</small></p></div>
+      <div class="ef-panel"><span class="ef-eyebrow">現存實測</span><p class="kpi-num" style="margin-top:0.2rem;font-size:1.25rem">${curLen.toFixed(1)}<small>m</small></p></div>
+      <div class="ef-panel"><span class="ef-eyebrow">累計總損耗</span><p class="kpi-num" style="margin-top:0.2rem;font-size:1.25rem">-${totalLost.toFixed(1)}<small>m</small></p></div>
+      <div class="ef-panel"><span class="ef-eyebrow">${piece.status === '已報廢' ? '最終報廢地盤' : '目前所在位置'}</span><p class="kpi-num" style="margin-top:0.2rem;font-size:1rem">${esc(piece.site || '屯門工場')}</p></div>
+    </div>
+    <div class="ef-progress" style="--p:${remainShare.toFixed(2)}; margin-bottom:0.75rem">
+      <span class="ef-eyebrow">剩餘長度比例 (${Math.round(remainShare * 100)}%)</span>
+      <span class="ef-field">${curLen.toFixed(1)} / ${initLen.toFixed(1)} m</span>
+      <i></i>
+    </div>
+    <div class="filters" style="margin-bottom:0.85rem">
+      <span class="filter-label">// 各地盤損耗歸因：</span>
+      ${siteLossPills || '<span class="ef-field">尚無切損紀錄（滿長全新狀態）</span>'}
+    </div>
+    <div class="meter-scroll" style="max-height:17rem">
+      <table class="ef-table">
+        <thead><tr><th>時間</th><th>階段</th><th>責任地盤</th><th class="num">長度變化</th><th class="num">損耗</th><th>人員</th><th>紀錄備註</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+    <p class="ef-actions" style="margin-top:0.85rem">
+      <button class="ef-btn go" type="button" data-close>關閉</button>
+    </p>
+  </div>`;
+}
+
+export function renderCasingActionDialog(pool, mode, selectedSite = '') {
+  if (!pool) return '';
+  const isReturn = mode === 'return';
+  const pieces = Array.isArray(pool.pieces) ? pool.pieces : [];
+  const depotArr = pieces.filter((x) => x.status === '在庫').sort((a, b) => b.currentLength - a.currentLength);
+  const siteMap = new Map();
+  for (const x of pieces.filter((x) => x.status === '地盤中')) {
+    if (!siteMap.has(x.site)) siteMap.set(x.site, []);
+    siteMap.get(x.site).push(x);
+  }
+  const siteEntries = [...siteMap.entries()];
+  const activeSite = isReturn
+    ? (selectedSite && siteMap.has(selectedSite) ? selectedSite : siteEntries[0]?.[0] || '')
+    : selectedSite || SITE_PRESETS.find((s) => s.name !== '屯門工場')?.name || '';
+
+  const siteOpts = isReturn
+    ? (siteEntries.length
+        ? siteEntries
+            .map(([st, arr]) => `<option value="${esc(st)}"${st === activeSite ? ' selected' : ''}>${esc(st)}（現有 ${arr.length} 支 · ${arr.reduce((a, b) => a + b.currentLength, 0).toFixed(1)} m）</option>`)
+            .join('')
+        : `<option value="">目前無地盤結存</option>`)
+    : SITE_PRESETS.filter((s) => s.name !== '屯門工場')
+        .map((s) => `<option value="${esc(s.name)}"${s.name === activeSite ? ' selected' : ''}>${esc(s.name)}</option>`)
+        .join('');
+
+  const pickList = isReturn
+    ? (siteMap.get(activeSite) || []).slice().sort((a, b) => b.currentLength - a.currentLength)
+    : depotArr;
+
+  const rowsHtml = pickList
+    .map((piece, idx) => {
+      const n = Number(piece.currentLength) || 0;
+      const defaultChecked = idx < 3 ? ' checked' : '';
+      if (!isReturn) {
+        return `<label class="casing-pick-chip">
+          <input type="checkbox" name="pickId" value="${esc(piece.id)}"${defaultChecked}>
+          <span>${esc(piece.tag)} · <strong>${n.toFixed(1)}m</strong></span>
+        </label>`;
+      }
+      return `<tr>
+        <td><input type="checkbox" name="pickId" value="${esc(piece.id)}"${defaultChecked} aria-label="選取 ${esc(piece.tag)}"></td>
+        <td><strong>${esc(piece.tag)}</strong></td>
+        <td class="num">${n.toFixed(1)} m</td>
+        <td><input type="number" step="0.1" min="0" max="${n.toFixed(1)}" name="measured_${esc(piece.id)}" value="${Math.max(0, +(n - 0.3).toFixed(1))}" style="width:5.5rem"></td>
+        <td><label style="display:inline-flex;align-items:center;gap:0.3rem;font-size:0.8rem"><input type="checkbox" name="scrap_${esc(piece.id)}" value="1">報廢</label></td>
+      </tr>`;
+    })
+    .join('');
+
+  return `<div class="ef-panel vault-panel">
+    <p class="ef-eyebrow slash">Casing Single-Piece Tracking // ${esc(pool.diameter)}</p>
+    <h2>${isReturn ? '套管運輸回倉 · 逐支實測與損耗歸因' : '勾選工場套管出車派送至地盤'}</h2>
+    <form class="ef-form stack" id="casing-action-form">
+      <label class="field">
+        <span>${isReturn ? '拉回來源地盤（損耗將歸屬此地盤）' : '派送目標地盤'}</span>
+        <select name="site"${isReturn ? ` data-casing-return-site="${esc(pool.id)}"` : ''}>${siteOpts}</select>
+      </label>
+      ${isReturn
+        ? `<div class="meter-scroll" style="max-height:17rem">
+            <table class="ef-table">
+              <thead><tr><th>拉回</th><th>追蹤號</th><th class="num">派前長度</th><th>回倉實測 (m)</th><th>判定報廢</th></tr></thead>
+              <tbody>${rowsHtml || '<tr><td colspan="5">此地盤沒有套管。</td></tr>'}</tbody>
+            </table>
+          </div>`
+        : `<div>
+            <p class="ef-field" style="margin:0 0 0.45rem">勾選屯門工場要出車的套管（共 ${depotArr.length} 支可選，預設勾選最長 3 支）：</p>
+            <div class="casing-pick-grid">${rowsHtml || '<span class="ef-field">工場目前無庫存。</span>'}</div>
+          </div>`}
+      <label class="field"><span>檢驗 / 運輸備註</span><input name="note" placeholder="${isReturn ? '例如：管口微變形切短，已記入該地盤損耗' : '例如：派送長節支援開樁'}"></label>
+      <p class="ef-actions">
+        <button class="ef-btn go" type="button" data-act="submit-casing-action" data-mode="${esc(mode)}" data-id="${esc(pool.id)}">${isReturn ? '確認逐支回倉歸因入帳' : '確認勾選支數出車'}</button>
+        <button class="ef-btn" type="button" data-close>取消</button>
+      </p>
+    </form>
+  </div>`;
+}
+
+export function renderRodActionDialog(pool, mode) {
+  if (!pool) return '';
+  const isTransfer = mode === 'transfer';
+  const allSites = ['屯門工場', ...SITE_PRESETS.filter((s) => s.name !== '屯門工場').map((s) => s.name)];
+  const opts = allSites
+    .map((name) => {
+      const q = name === '屯門工場' ? pool.depotQty : Number(pool.sites?.[name] || 0);
+      return `<option value="${esc(name)}">${esc(name)}（結存 ${num(q)} 枝）</option>`;
+    })
+    .join('');
+  return `<div class="ef-panel vault-panel">
+    <p class="ef-eyebrow slash">Bulk Drill Rod Pool // ${esc(pool.discipline)}</p>
+    <h2>${isTransfer ? '鑽桿批量調撥出車' : '鑽桿批量報損／送修絲扣／修復入倉'}</h2>
+    <p class="ef-lede" style="margin-bottom:0.8rem"><strong>${esc(pool.name)}</strong>（${esc(pool.spec)}）</p>
+    <form class="ef-form stack" id="rod-action-form">
+      ${isTransfer
+        ? `<div class="grid-2">
+            <label class="field"><span>調出地點</span><select name="fromSite">${opts}</select></label>
+            <label class="field"><span>調入地點</span><select name="toSite">${opts}</select></label>
+          </div>`
+        : `<div class="grid-2">
+            <label class="field"><span>作業類別</span><select name="kind">
+              <option value="repair">送修絲扣（從地盤/工場轉入待修）</option>
+              <option value="fixed">絲扣修復完成（待修轉回屯門工場，現有 ${num(pool.repairQty)} 枝）</option>
+              <option value="scrap">批量報廢（永久扣減庫存）</option>
+            </select></label>
+            <label class="field"><span>來源地點（修復入倉免選）</span><select name="fromSite">${opts}</select></label>
+          </div>`}
+      <label class="field"><span>批量枝數</span><input name="qty" type="number" min="1" step="1" value="50" required></label>
+      <label class="field"><span>備註</span><input name="note" placeholder="例如：支援古洞北 DTH 班組 / 絲扣滑牙報廢"></label>
+      <p class="ef-actions">
+        <button class="ef-btn go" type="button" data-act="submit-rod-action" data-mode="${esc(mode)}" data-id="${esc(pool.id)}">確認更新庫存</button>
+        <button class="ef-btn" type="button" data-close>取消</button>
+      </p>
+    </form>
+  </div>`;
+}
+
+function renderDrillDetail(state, drill, extras = {}) {
+  if (!drill) return missingRecord('鑽具設備', '#/drills');
+  const cat = drillCatOf(drill.category);
+  const wear = drillWearInfo(drill);
+  const host = drill.mountedMachineId ? machineById(drill.mountedMachineId) : null;
+  const logs = (state.drillLogs || [])
+    .filter((l) => l.drillId === drill.id)
+    .slice()
+    .sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const repairs = (state.repairs || []).filter((r) => r.assetKind === 'drill' && r.drillId === drill.id);
+  const drillRigs = (state.machines || [])
+    .filter((m) => m.status !== '停用' && ['RCD', 'TD', 'SD', 'OS', 'P', 'CC', 'HDC', 'PR'].includes(m.type))
+    .sort((a, b) => a.code.localeCompare(b.code));
+
+  const siteOpts = SITE_PRESETS.map(
+    (s) => `<option value="${esc(s.name)}"${s.name === drill.site ? ' selected' : ''}>${esc(s.name)}</option>`,
+  ).join('');
+  const rigOpts = [`<option value="">不綁定鑽機（獨立／在倉）</option>`]
+    .concat(
+      drillRigs.map(
+        (m) =>
+          `<option value="${esc(m.id)}"${m.id === drill.mountedMachineId ? ' selected' : ''}>${esc(m.code)} ${esc(typeOf(m.type, state)?.short || m.type)} (${esc(m.site)})</option>`,
+      ),
+    )
+    .join('');
+
+  const logRows = logs
+    .map((l) => {
+      const actor = personById(l.actorId);
+      const kindLabel = l.kind === 'transfer' ? '地盤調撥' : l.kind === 'refurbish' ? '翻新歸零' : '進尺損耗';
+      return `<tr>
+        <td>${esc(fmtStamp(l.at))}</td>
+        <td><span class="ef-state ${l.kind === 'refurbish' ? 'is-ok' : ''}">${esc(kindLabel)}</span></td>
+        <td>${esc(l.fromSite && l.fromSite !== l.toSite ? `${l.fromSite} → ${l.toSite}` : l.toSite || '—')}</td>
+        <td class="num">${l.deltaMeters ? `+${num(l.deltaMeters)} m` : '—'}</td>
+        <td class="num">${num(l.totalMeters)} m</td>
+        <td>${esc(actor?.name || '—')}</td>
+        <td>${esc(l.note || '—')}</td>
+      </tr>`;
+    })
+    .join('');
+
+  return `<div class="dossier-page">
+    <p class="ef-crumb" style="margin:0"><a href="#/drills">鑽具設備</a><span>${esc(drill.code)}</span></p>
+    <header class="dossier-banner">
+      <div class="ef-tri" aria-hidden="true"><i></i><i></i><i></i></div>
+      <div class="dossier-banner-inner">
+        <div class="dossier-id-group">
+          <span class="dossier-code">${esc(drill.code)}</span>
+          <div class="dossier-heading">
+            <div class="dossier-title-row">
+              <h1 tabindex="-1">${esc(drill.name)}</h1>
+              <span class="ef-state ${wear.needsAlert ? 'is-alert' : ''}">${esc(drill.status)}</span>
+            </div>
+            <p class="dossier-meta-line">${esc(cat.name)} (${esc(cat.en)}) · ${esc(drill.company)} · ${esc(drill.discipline)} · ${esc(drill.spec)} · S/N ${esc(drill.serial || '—')}</p>
+          </div>
+        </div>
+        <div class="dossier-banner-acts">
+          <a class="ef-btn go small" href="#/repairs/new?drill=${esc(drill.code)}">+ 填寫維修／翻新單</a>
+          <a class="ef-btn small" href="#/drills/${esc(drill.code)}/edit">編輯資料</a>
+          <button class="ef-btn small danger" type="button" data-act="delete-drill" data-id="${esc(drill.id)}">刪除</button>
+        </div>
+      </div>
+    </header>
+
+    <div class="dossier-grid">
+      <aside class="dossier-side">
+        <section class="ef-panel hud-corner">
+          <h2><span class="ef-pair"><span class="ef-eyebrow slash">Wear Lifecycle</span><span>進尺損耗壽命</span></span><span class="ef-state ${wear.needsAlert ? 'is-alert' : ''}">${wear.pct}%</span></h2>
+          <div class="ef-progress" style="--p:${wear.ratio.toFixed(2)}; margin:0.6rem 0 0.75rem"><i></i></div>
+          <ul class="ef-ledger">
+            ${infoRow('累計進尺／損耗', `${num(wear.wear)} m`)}
+            ${infoRow('建議翻新上限', `${num(wear.max)} m`)}
+            ${infoRow('剩餘壽命額度', wear.overdue ? `已超限 ${num(wear.wear - wear.max)} m` : `${num(wear.max - wear.wear)} m`)}
+          </ul>
+          <p class="ef-actions" style="margin-top:0.75rem">
+            <button class="ef-btn small" type="button" data-act="refurbish-drill" data-id="${esc(drill.id)}">翻新完成 · 進尺歸零</button>
+          </p>
+        </section>
+
+        <section class="ef-panel hud-corner">
+          <h2><span class="ef-pair"><span class="ef-eyebrow slash">Asset Specs</span><span>鑽具規格與配置</span></span></h2>
+          <ul class="ef-ledger">
+            ${infoRow('所在地盤', esc(drill.site))}
+            ${infoRow('配對鑽機', host ? `<a class="ef-tag is-current" href="#/machines/${esc(host.code)}">${esc(host.code)}</a>` : '未綁定')}
+            ${infoRow('所屬公司', esc(drill.company))}
+            ${infoRow('工程類別', esc(drill.discipline))}
+            ${infoRow('尺寸規格', esc(drill.spec))}
+            ${infoRow('序列號', esc(drill.serial || '—'))}
+            ${drill.note ? infoRow('備註', esc(drill.note)) : ''}
+          </ul>
+        </section>
+      </aside>
+
+      <div class="dossier-main">
+        <div class="grid-2">
+          <section class="ef-panel hud-corner">
+            <h2><span class="ef-pair"><span class="ef-eyebrow slash">Site Transfer</span><span>地盤調撥與配對鑽機</span></span></h2>
+            <form class="ef-form stack" id="drill-transfer-form">
+              <label class="field"><span>調撥目標地盤／工場</span><select name="site">${siteOpts}</select></label>
+              <label class="field"><span>綁定配對鑽機（選填）</span><select name="mountedMachineId">${rigOpts}</select></label>
+              <label class="field"><span>狀態更新</span><select name="status">${DRILL_STATUSES.map((s) => `<option value="${esc(s)}"${s === drill.status ? ' selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
+              <label class="field"><span>調撥備註</span><input name="note" placeholder="例如：隨 RCD01 調往啟德 B 區開樁"></label>
+              <p class="ef-actions"><button class="ef-btn go small" type="button" data-act="transfer-drill" data-id="${esc(drill.id)}">執行調撥更新</button></p>
+            </form>
+          </section>
+
+          <section class="ef-panel hud-corner">
+            <h2><span class="ef-pair"><span class="ef-eyebrow slash">Wear Logging</span><span>紀錄本次鑽進進尺</span></span></h2>
+            <form class="ef-form stack" id="drill-wear-form">
+              <label class="field"><span>新增進尺米數 (+m)</span><input name="deltaMeters" type="number" min="1" step="1" placeholder="例如：45" required></label>
+              <label class="field"><span>地層／磨耗備註</span><input name="note" placeholder="例如：微風化花崗岩層，邊齒輕微磨耗"></label>
+              <p class="ef-lede" style="margin:0;font-size:0.82rem">提交後自動累加至累計進尺，達 80% 自動亮起高損耗預警。</p>
+              <p class="ef-actions"><button class="ef-btn go small" type="button" data-act="log-drill-wear" data-id="${esc(drill.id)}">+ 累加進尺損耗</button></p>
+            </form>
+          </section>
+        </div>
+
+        <section class="ef-panel hud-corner">
+          <h2><span class="ef-pair"><span class="ef-eyebrow slash">Audit Trail</span><span>調撥與損耗履歷 (${logs.length})</span></span></h2>
+          ${logRows ? `<div class="ef-table-wrap"><table class="ef-table"><thead><tr><th>時間</th><th>動作</th><th>地盤變動</th><th class="num">本次進尺</th><th class="num">累計進尺</th><th>人員</th><th>備註</th></tr></thead><tbody>${logRows}</tbody></table></div>` : '<p class="ef-empty">暫無調撥或進尺紀錄。</p>'}
+        </section>
+
+        <section class="ef-panel hud-corner">
+          <h2>
+            <span class="ef-pair"><span class="ef-eyebrow slash">Work Orders</span><span>鑽具維修與翻新工單 (${repairs.length})</span></span>
+            <a class="ef-btn small go" href="#/repairs/new?drill=${esc(drill.code)}">+ 開立維修單</a>
+          </h2>
+          ${repairs.length ? `<ul class="ef-records">${repairs.map((r, i) => repairRecord(state, r, i === 0)).join('')}</ul>` : '<p class="ef-empty">此鑽具目前沒有維修工單紀錄。</p>'}
+        </section>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderDrillForm(state, drill, extras = {}) {
+  const cache = extras.formCache || {};
+  const val = (k, fb = '') => (k in cache ? cache[k] : drill ? (drill[k] ?? fb) : fb);
+  const cat = val('category', 'BIT');
+  const code = val('code', drill?.code || nextDrillCode(cat));
+  const catOpts = DRILL_CATEGORIES.map((c) => `<option value="${esc(c.code)}"${c.code === cat ? ' selected' : ''}>${esc(c.name)} (${esc(c.en)})</option>`).join('');
+  const compOpts = COMPANIES.map((c) => `<option value="${esc(c)}"${c === val('company', '建榮') ? ' selected' : ''}>${esc(c)}</option>`).join('');
+  const discOpts = DISCIPLINES.map((d) => `<option value="${esc(d.code)}"${d.code === val('discipline', 'BP') ? ' selected' : ''}>${esc(d.code)} ${esc(d.name)}</option>`).join('');
+  const siteOpts = SITE_PRESETS.map((s) => `<option value="${esc(s.name)}"${s.name === val('site', '屯門工場') ? ' selected' : ''}>${esc(s.name)}</option>`).join('');
+  const statusOpts = DRILL_STATUSES.map((s) => `<option value="${esc(s)}"${s === val('status', '在倉待命') ? ' selected' : ''}>${esc(s)}</option>`).join('');
+  return `${head(drill ? '編輯鑽具資料' : '登記新鑽具', drill ? 'Edit Drilling Tool' : 'New Drilling Tool', drill ? drill.code : '自動生成 DR- 分類編號')}
+    <section class="ef-panel"><form class="ef-form stack" id="drill-form">
+      ${extras.notice || ''}
+      <div class="grid-2">
+        ${field('鑽具編號', 'code', code, '例如 DR-CS05')}
+        <label class="field"><span>鑽具類別</span><select name="category" data-drill-cat>${catOpts}</select></label>
+        ${field('鑽具名稱', 'name', val('name', ''), '例如 Ø2000 雙壁套管')}
+        ${field('尺寸規格', 'spec', val('spec', ''), '例如 Ø2000 × 6.0m')}
+        <label class="field"><span>所屬公司</span><select name="company">${compOpts}</select></label>
+        <label class="field"><span>工程類別</span><select name="discipline">${discOpts}</select></label>
+        <label class="field"><span>所在地盤／工場</span><select name="site">${siteOpts}</select></label>
+        <label class="field"><span>當前狀態</span><select name="status">${statusOpts}</select></label>
+        ${field('序列號 / 鋼印號', 'serial', val('serial', ''))}
+        ${field('目前累計進尺 (m)', 'wearMeters', val('wearMeters', '0'), '', 'number')}
+        ${field('建議翻新上限 (m)', 'maxMeters', val('maxMeters', '500'), '達 80% 自動預警', 'number')}
+        ${field('備註', 'note', val('note', ''))}
+      </div>
+      <p class="ef-actions">
+        <button class="ef-btn go" type="button" data-act="save-drill" data-id="${esc(drill?.id || '')}">保存鑽具</button>
+        <a class="ef-btn" href="${drill ? `#/drills/${esc(drill.code)}` : '#/drills'}">取消</a>
+      </p>
+    </form></section>`;
 }
 
 function renderLater(zh, en, sentence) {
@@ -3431,6 +4479,14 @@ function repairSubject(state, repair) {
       code: engine?.code || '引擎',
       name: '動力引擎',
       href: engine ? `#/engines/${encodeURIComponent(engine.code)}` : '#/engines',
+    };
+  }
+  if (repair.assetKind === 'drill') {
+    const drill = (state.drills || []).find((item) => item.id === repair.drillId);
+    return {
+      code: drill?.code || '鑽具',
+      name: drill?.name || '鑽具設備',
+      href: drill ? `#/drills/${encodeURIComponent(drill.code)}` : '#/drills',
     };
   }
   const machine = machineById(repair.machineId);
