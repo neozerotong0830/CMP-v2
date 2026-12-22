@@ -9,6 +9,9 @@ import {
   ROLES,
   SITE_PRESETS,
   STATUSES,
+  TOOL_CATEGORIES,
+  TOOL_STATUSES,
+  TRANSFER_STATUSES,
 } from './catalog.js';
 import {
   engineIsRepairing,
@@ -37,6 +40,7 @@ import {
   nextDrillCode,
   nextEngineCode,
   nextMachineCode,
+  nextToolCode,
   personById,
   staffIdsOf,
 } from './store.js';
@@ -237,8 +241,12 @@ export function renderRoute(route, extras) {
   if (section === 'drills' && action === 'edit') return renderDrillForm(state, findDrill(state, id), extras);
   if (section === 'drills' && id) return renderDrillDetail(state, findDrill(state, id), extras);
   if (section === 'drills') return renderDrillList(state, route.query, extras);
-  if (section === 'electrical') return renderLater('電器', 'Electrical Equipment', '發電機、配電箱及定期絕緣測試紀錄將於第三階段開放。');
-  if (section === 'tools') return renderLater('地盤工具', 'Site Tool', '地盤工具領用、歸還與盤點模組將於第三階段開放。');
+  if (section === 'tools' && id === 'new') return renderToolForm(state, null, extras);
+  if (section === 'tools' && action === 'edit') return renderToolForm(state, findTool(state, id), extras);
+  if (section === 'tools' && id) return renderToolDetail(state, findTool(state, id), extras);
+  if (section === 'tools') return renderToolList(state, route.query, extras);
+  if (section === 'transfers') return renderTransfersPage(state, route.query, extras);
+  if (section === 'electrical') return renderLater('電器', 'Electrical Equipment', '發電機、配電箱及定期絕緣測試紀錄將於下一階段開放。');
   if (section === 'stores') return renderStores();
   return renderMissing();
 }
@@ -399,6 +407,25 @@ export function renderSpotlight(state, q = '') {
       name: `${d.name} · ${d.spec}`,
       meta: `${d.site} · ${d.status}`,
       href: `#/drills/${encodeURIComponent(d.code)}`,
+    });
+  }
+  for (const t of state.siteTools || []) {
+    const cust = personById(t.custodianId);
+    items.push({
+      tag: t.code,
+      kind: '地盤工具',
+      name: `${t.name} · ${t.swl || t.spec}`,
+      meta: `${t.site}${cust ? ` · ${cust.name}` : ''}`,
+      href: `#/tools/${encodeURIComponent(t.code)}`,
+    });
+  }
+  for (const tr of state.transfers || []) {
+    items.push({
+      tag: tr.number,
+      kind: '調動',
+      name: `${tr.assetCode} ${tr.assetName}`,
+      meta: `${tr.fromSite} → ${tr.toSite}`,
+      href: `#/transfers`,
     });
   }
   for (const r of state.repairs || []) {
@@ -2280,12 +2307,22 @@ function meterFace(machine) {
   return Number(machine.meter) || 0;
 }
 
+function opsHubTabs(state, active) {
+  const openCount = (state.repairs || []).filter((r) => r.status === 'open').length;
+  const meterCount = machinesWithMeter(state).length;
+  return `<div class="dossier-tabs" role="tablist" aria-label="維修與機鐘分頁" style="margin-bottom:1rem">
+    <a class="dossier-tab" role="tab" aria-selected="${active === 'repairs'}" href="#/repairs">01 維修工單紀錄 <span class="tab-badge${openCount ? ' is-alert' : ''}">${openCount ? `${openCount} 進行中` : (state.repairs || []).filter((r) => r.status !== 'draft').length}</span></a>
+    <a class="dossier-tab" role="tab" aria-selected="${active === 'hours'}" href="#/hours">02 機鐘批次打卡 <span class="tab-badge">${meterCount} 台</span></a>
+  </div>`;
+}
+
 export function renderHourForm(state, extras) {
   const draft = extras.meterDraft;
   const machines = machinesWithMeter(state);
   if (!draft) return missingRecord('機鐘', '#/repairs');
   if (!machines.length) {
-    return `${head('紀錄機鐘', 'Hours Telemetry', '沒有可記的設備')}
+    return `${head('維修工單與機鐘打卡', 'Maintenance & Hours Hub', '沒有可記的設備')}
+      ${opsHubTabs(state, 'hours')}
       <p class="ef-empty">還沒有帶運行機鐘的設備。</p>
       <p class="ef-actions"><a class="ef-btn" href="#/repairs">返回</a></p>`;
   }
@@ -2379,7 +2416,8 @@ export function renderHourForm(state, extras) {
     )
     .join('');
 
-  return `${head('機鐘打卡中心', 'Meter & Runtime Logs', `全機隊共 ${machines.length} 台可打卡 · 自動同步掛載引擎時數`)}
+  return `${head('維修工單與機鐘打卡', 'Maintenance & Hours Hub', `全機隊共 ${machines.length} 台可打卡 · 自動同步掛載引擎時數`)}
+    ${opsHubTabs(state, 'hours')}
     <section class="ef-panel hud-corner meter-panel"><form class="ef-form stack" id="meter-form">
       ${extras.notice || ''}
       <div class="meter-date-row">
@@ -2498,7 +2536,8 @@ function renderRepairList(state, query, extras) {
     .map(([value, label]) => `<option value="${value}"${(query.status || '') === value ? ' selected' : ''}>${label}</option>`)
     .join('');
 
-  return `${head('維修工單紀錄', 'Maintenance & Work Orders', `符合條件共 ${rows.length} 項`)}
+  return `${head('維修工單與機鐘打卡', 'Maintenance & Hours Hub', `符合條件工單共 ${rows.length} 項 · 可直接切換至機鐘批次打卡`)}
+    ${opsHubTabs(state, 'repairs')}
     <div class="repair-summary">
       <div class="ef-panel hud-corner"><span class="ef-eyebrow slash">Filtered</span><p class="kpi-num" style="margin-top:0.25rem">${rows.length}<small>張工單</small></p></div>
       <div class="ef-panel hud-corner"><span class="ef-eyebrow slash">Open Jobs</span><p class="kpi-num" style="margin-top:0.25rem">${sumStats.open}<small>進行中</small></p></div>
@@ -2737,8 +2776,8 @@ function renderRepairForm(state, extras) {
       ['machine', '機械設備 (Machines)', '選擇此類型 →'],
       ['engine', '動力引擎 (Engines)', '選擇此類型 →'],
       ['drill', '鑽具設備 (Drilling Tools)', '選擇此類型 →'],
+      ['tool', '地盤工具 (吊人籠 / 風煤籠 / 水缸)', '選擇此類型 →'],
       ['electrical', '電器設備', '即將開放'],
-      ['tool', '地盤工具', '即將開放'],
     ];
     const cards = kinds
       .map(([kind, name, action]) => {
@@ -2750,25 +2789,32 @@ function renderRepairForm(state, extras) {
   } else if (step === 2) {
     const pickingEngine = draft.assetKind === 'engine';
     const pickingDrill = draft.assetKind === 'drill';
+    const pickingTool = draft.assetKind === 'tool';
     const picker = extras.repairPicker || { q: '', type: '', site: '' };
     const selectedId = continuing
       ? pickingEngine
         ? repair?.engineId
         : pickingDrill
           ? repair?.drillId
-          : repair?.machineId
+          : pickingTool
+            ? repair?.toolId
+            : repair?.machineId
       : pickingEngine
         ? draft.engineId || state.engines?.[0]?.id || ''
         : pickingDrill
           ? draft.drillId || state.drills?.[0]?.id || ''
-          : draft.machineId || state.machines?.[0]?.id || '';
+          : pickingTool
+            ? draft.toolId || state.siteTools?.[0]?.id || ''
+            : draft.machineId || state.machines?.[0]?.id || '';
     const matchedOpen = selectedId
       ? openRepairs.filter((item) =>
           pickingEngine
             ? item.assetKind === 'engine' && item.engineId === selectedId
             : pickingDrill
               ? item.assetKind === 'drill' && item.drillId === selectedId
-              : item.assetKind !== 'engine' && item.assetKind !== 'drill' && item.machineId === selectedId,
+              : pickingTool
+                ? item.assetKind === 'tool' && item.toolId === selectedId
+                : !['engine', 'drill', 'tool'].includes(item.assetKind) && item.machineId === selectedId,
         )
       : [];
     const continues = matchedOpen
@@ -2779,9 +2825,17 @@ function renderRepairForm(state, extras) {
       })
       .join('');
 
-    const selectName = pickingEngine ? 'engineId' : pickingDrill ? 'drillId' : 'machineId';
+    const selectName = pickingEngine ? 'engineId' : pickingDrill ? 'drillId' : pickingTool ? 'toolId' : 'machineId';
     const openByAsset = new Set(
-      openRepairs.map((r) => (r.assetKind === 'engine' ? `e:${r.engineId}` : r.assetKind === 'drill' ? `d:${r.drillId}` : `m:${r.machineId}`)),
+      openRepairs.map((r) =>
+        r.assetKind === 'engine'
+          ? `e:${r.engineId}`
+          : r.assetKind === 'drill'
+            ? `d:${r.drillId}`
+            : r.assetKind === 'tool'
+              ? `t:${r.toolId}`
+              : `m:${r.machineId}`,
+      ),
     );
 
     let selectedSummary = '尚未選擇設備';
@@ -2790,7 +2844,39 @@ function renderRepairForm(state, extras) {
     let totalPoolCount = 0;
     let shownCount = 0;
 
-    if (pickingDrill) {
+    if (pickingTool) {
+      const tools = (state.siteTools || []).slice().sort((a, b) => a.code.localeCompare(b.code));
+      const picked = tools.find((t) => t.id === selectedId);
+      if (picked) {
+        selectedSummary = `<span class="dossier-engine-badge">${esc(picked.code)}</span> <strong>${esc(picked.name)}</strong> <span class="ef-field">· ${esc(picked.site)} · ${esc(picked.swl || picked.spec)}</span>`;
+      }
+      const qNeedle = String(picker.q || '').trim().toLowerCase();
+      totalPoolCount = tools.length;
+      cardsHtml = tools
+        .map((t) => {
+          const hasOpen = openByAsset.has(`t:${t.id}`);
+          const searchStr = `${t.code} ${t.name} ${t.spec} ${t.site} ${t.company}`.toLowerCase();
+          const hide = Boolean(qNeedle && !searchStr.includes(qNeedle));
+          if (!hide) shownCount += 1;
+          const on = t.id === selectedId;
+          return `<label class="repair-pick-card${on ? ' is-selected' : ''}${hasOpen ? ' is-repairing' : ''}" data-search="${esc(searchStr)}"${hide ? ' hidden' : ''}>
+            <input type="radio" name="${selectName}" value="${esc(t.id)}" data-repair-asset${on ? ' checked' : ''}>
+            <div class="repair-pick-top">
+              <span class="repair-pick-code">${esc(t.code)}</span>
+              <span class="ef-state ${t.status === '待檢驗／維修' ? 'is-alert' : ''}">${esc(t.status)}</span>
+            </div>
+            <div class="repair-pick-name">${esc(t.name)}</div>
+            <div class="repair-pick-meta">${esc(t.site)} · ${esc(t.swl || '—')}</div>
+          </label>`;
+        })
+        .join('');
+      filterBar = `<div class="repair-pick-bar">
+        <label class="ef-search" style="margin:0;flex:1 1 16rem">
+          <input type="search" data-repair-search value="${esc(picker.q)}" placeholder="輸入地盤工具編號 (TL-MC01)、吊人籠、風煤籠、水缸或地盤..." aria-label="搜尋地盤工具">
+        </label>
+        <span class="ef-field" id="repair-pick-count">顯示 ${shownCount} / ${totalPoolCount} 件</span>
+      </div>`;
+    } else if (pickingDrill) {
       const drills = (state.drills || []).slice().sort((a, b) => a.code.localeCompare(b.code));
       const picked = drills.find((d) => d.id === selectedId);
       if (picked) {
@@ -4281,6 +4367,599 @@ function renderDrillForm(state, drill, extras = {}) {
     </form></section>`;
 }
 
+function toolCatOf(code) {
+  return TOOL_CATEGORIES.find((c) => c.code === code) || TOOL_CATEGORIES[0];
+}
+
+function findTool(state, code) {
+  return (state.siteTools || []).find((t) => t.code === code) || null;
+}
+
+export function toolComplianceInfo(tool) {
+  const cat = toolCatOf(tool?.category);
+  if (!tool?.certExpiresOn) {
+    return {
+      needsCert: Boolean(cat.needsCert),
+      state: cat.needsCert ? 'none' : 'exempt',
+      days: null,
+      label: cat.needsCert ? '未登記表格六／七' : '免法定吊檢',
+      alert: Boolean(cat.needsCert) || tool?.status === '待檢驗／維修',
+    };
+  }
+  const t = certTiming({ expiresOn: tool.certExpiresOn, leadDays: 30 });
+  const label =
+    t.state === 'expired'
+      ? `檢驗過期 ${Math.abs(t.days)} 日`
+      : t.state === 'due'
+        ? `複檢餘 ${t.days} 日`
+        : `合格 · 餘 ${t.days} 日`;
+  return {
+    needsCert: true,
+    state: t.state,
+    days: t.days,
+    label,
+    alert: t.state === 'expired' || t.state === 'due' || tool?.status === '待檢驗／維修',
+  };
+}
+
+function renderToolList(state, query = {}, extras = {}) {
+  const all = (state.siteTools || []).slice().sort((a, b) => a.code.localeCompare(b.code));
+  const activeCat = query.cat || '';
+  const activeCompany = query.company || '';
+  const activeStatus = query.status || '';
+  const activeSite = query.tsite || '';
+  const activeCert = query.tcert || '';
+  const alertOnly = query.alert === '1';
+
+  const filtered = all.filter((t) => {
+    if (activeCat && t.category !== activeCat) return false;
+    if (activeCompany && t.company !== activeCompany) return false;
+    if (activeStatus && t.status !== activeStatus) return false;
+    if (activeSite && t.site !== activeSite) return false;
+    const comp = toolComplianceInfo(t);
+    if (alertOnly && (t.status === '報廢' || !comp.alert)) return false;
+    if (activeCert === 'expired' && comp.state !== 'expired') return false;
+    if (activeCert === 'due' && comp.state !== 'due') return false;
+    if (activeCert === 'ok' && comp.state !== 'ok') return false;
+    if (activeCert === 'exempt' && comp.state !== 'exempt') return false;
+    return true;
+  });
+
+  const onSiteCount = all.filter((t) => t.status === '地盤使用中').length;
+  const depotCount = all.filter((t) => t.status === '在倉待命').length;
+  const alertCount = all.filter((t) => t.status !== '報廢' && toolComplianceInfo(t).alert).length;
+
+  // Pagination (30 items/page, automatically bypassed when searching or show-all)
+  const PAGE_SIZE = 30;
+  const searching = Boolean(String(extras.q || '').trim());
+  const showAll = query.all === '1' || searching;
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const curPage = Math.min(totalPages, Math.max(1, Number(query.page) || 1));
+  const pageItems = showAll ? filtered : filtered.slice((curPage - 1) * PAGE_SIZE, curPage * PAGE_SIZE);
+
+  const catChips = [
+    ['', '全部類別', all.length],
+    ...TOOL_CATEGORIES.map((c) => [c.code, c.name, all.filter((t) => t.category === c.code).length]),
+  ];
+  const compChips = [
+    ['', '全部公司', all.length],
+    ...COMPANIES.map((c) => [c, c, all.filter((t) => t.company === c).length]),
+  ];
+
+  const siteCounts = new Map();
+  for (const t of all) siteCounts.set(t.site, (siteCounts.get(t.site) || 0) + 1);
+  const siteOpts = [`<option value="">全部地盤 (${all.length})</option>`]
+    .concat(
+      [...siteCounts.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .map(([st, n]) => `<option value="${esc(st)}"${st === activeSite ? ' selected' : ''}>${esc(st)} (${n})</option>`),
+    )
+    .join('');
+
+  const statusOpts = [`<option value="">全部狀態</option>`]
+    .concat(TOOL_STATUSES.map((s) => `<option value="${esc(s)}"${s === activeStatus ? ' selected' : ''}>${esc(s)}</option>`))
+    .join('');
+
+  const certOpts = [
+    ['', '全部檢驗狀態'],
+    ['expired', '表格六／七已過期'],
+    ['due', '30 日內即將到期'],
+    ['ok', '檢驗有效'],
+    ['exempt', '免法定吊檢（水缸等）'],
+  ]
+    .map(([v, l]) => `<option value="${v}"${v === activeCert ? ' selected' : ''}>${l}</option>`)
+    .join('');
+
+  const rowsHtml = pageItems
+    .map((t) => {
+      const cat = toolCatOf(t.category);
+      const comp = toolComplianceInfo(t);
+      const cust = personById(t.custodianId);
+      const isAlert = t.status !== '報廢' && comp.alert;
+      const certCls = comp.state === 'expired' || comp.state === 'due' ? 'is-alert' : comp.state === 'ok' ? 'is-ok' : '';
+      const quickAct =
+        t.status === '地盤使用中'
+          ? `<button class="ef-btn small" type="button" data-act="return-tool" data-id="${esc(t.id)}" title="歸還入屯門工場">歸還</button>`
+          : '';
+      return `<tr data-search-row>
+        <td><a class="ef-tag${isAlert ? ' is-current' : ''}" href="#/tools/${esc(t.code)}">${esc(t.code)}</a></td>
+        <td><span class="ef-field">${esc(cat.name)}</span></td>
+        <td>
+          <a href="#/tools/${esc(t.code)}" style="font-weight:800;text-decoration:none;color:inherit">${esc(t.name)}</a>
+          <div class="ef-field" style="font-size:0.75rem">${esc(t.spec)}</div>
+        </td>
+        <td><span class="ef-field">${esc(t.swl || '—')}</span></td>
+        <td><strong>${esc(t.site)}</strong><div class="ef-field" style="font-size:0.74rem">${esc(t.company)} · ${esc(t.discipline)}</div></td>
+        <td>${esc(cust?.name || '—')}</td>
+        <td><span class="ef-state ${certCls}">${esc(comp.label)}</span>${t.certNo ? `<div class="ef-field" style="font-size:0.72rem">${esc(t.certNo)}</div>` : ''}</td>
+        <td><span class="ef-state ${t.status === '待檢驗／維修' ? 'is-alert' : ''}">${esc(t.status)}</span></td>
+        <td>
+          <div style="display:flex;gap:0.35rem;align-items:center;white-space:nowrap">
+            ${quickAct}
+            <a class="ef-btn small" href="#/tools/${esc(t.code)}">詳情 →</a>
+          </div>
+        </td>
+      </tr>`;
+    })
+    .join('');
+
+  const pagerBar =
+    !searching && filtered.length > PAGE_SIZE
+      ? `<div class="pager-bar">
+          <span class="ef-field">${showAll ? `已展開全部 ${filtered.length} 件` : `第 ${curPage} / ${totalPages} 頁（本頁 ${pageItems.length} 件 · 共 ${filtered.length} 件）`}</span>
+          <div class="ef-actions" style="margin:0">
+            ${!showAll && curPage > 1 ? `<button class="ef-btn small" type="button" data-act="filter" data-key="page" data-value="${curPage - 1}">← 上一頁</button>` : ''}
+            ${!showAll && curPage < totalPages ? `<button class="ef-btn small" type="button" data-act="filter" data-key="page" data-value="${curPage + 1}">下一頁 →</button>` : ''}
+            <button class="ef-btn small" type="button" data-act="filter" data-key="all" data-value="${showAll ? '' : '1'}">${showAll ? '恢復分頁 (30/頁)' : `展開全部 (${filtered.length})`}</button>
+          </div>
+        </div>`
+      : '';
+
+  return `${head('地盤工具與吊運籠具清冊', 'Site Tools High-Density Ledger', `共 ${all.length} 件 · 高密度清單模式，支援跨頁即時搜尋與行內快速歸還`)}
+    <section class="kpi-grid" aria-label="地盤工具概況">
+      <div class="kpi-card hud-corner is-signal"><div class="kpi-top"><span class="ef-eyebrow slash">Total Fleet</span><span class="ef-tag is-current">在冊地盤工具</span></div><p class="kpi-num">${all.length}<small>件</small></p><p class="kpi-sub">吊人籠、風煤籠、水缸、吊料籠與索具</p></div>
+      <div class="kpi-card hud-corner"><div class="kpi-top"><span class="ef-eyebrow slash">On Sites</span><span class="ef-tag">地盤使用中</span></div><p class="kpi-num">${onSiteCount}<small>件</small></p><p class="kpi-sub">分佈於全港各工區</p></div>
+      <div class="kpi-card hud-corner"><div class="kpi-top"><span class="ef-eyebrow slash">Depot Ready</span><span class="ef-tag">屯門工場在庫</span></div><p class="kpi-num">${depotCount}<small>件</small></p><p class="kpi-sub">檢驗合格可隨時調撥領用</p></div>
+      <a class="kpi-card hud-corner" href="#/tools${alertOnly ? '' : '?alert=1'}"><div class="kpi-top"><span class="ef-eyebrow slash">Safety Alerts</span><span class="ef-state ${alertCount ? 'is-alert' : ''}">檢驗預警 / 待修</span></div><p class="kpi-num">${alertCount}<small>件需跟進</small></p><p class="kpi-sub">${alertOnly ? '目前僅顯示預警項目（點此看全部）' : '點此一鍵篩選過期／臨期表格七'}</p></a>
+    </section>
+
+    <div class="view-toolbar">
+      ${searchBox('跨頁搜尋編號 (TL-MC01)、吊人籠、風煤籠、水缸、地盤或領用人...', extras.q)}
+      <div class="toolbar-right">
+        <button class="ef-btn small" type="button" data-act="export-csv" data-kind="tools">匯出清冊 (.csv)</button>
+        <a class="ef-btn go small" href="#/tools/new">+ 登記地盤工具</a>
+      </div>
+    </div>
+
+    ${chipRow('工具類別', catChips, 'cat', activeCat)}
+    ${chipRow('所屬公司', compChips, 'company', activeCompany)}
+
+    <div class="repair-filters" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:0.85rem">
+      <label class="field"><span>所在地盤篩選</span><select data-repair-filter="tsite"${activeSite ? ' class="is-on"' : ''}>${siteOpts}</select></label>
+      <label class="field"><span>表格六／七檢驗狀態</span><select data-repair-filter="tcert"${activeCert ? ' class="is-on"' : ''}>${certOpts}</select></label>
+      <label class="field"><span>使用狀態</span><select data-repair-filter="status"${activeStatus ? ' class="is-on"' : ''}>${statusOpts}</select></label>
+    </div>
+
+    <div id="list-slot">
+      ${rowsHtml
+        ? `<div class="ef-table-wrap"><table class="ef-table">
+            <thead>
+              <tr>
+                <th>編號</th>
+                <th>類別</th>
+                <th>名稱與規格</th>
+                <th>SWL / 容量</th>
+                <th>所在地盤</th>
+                <th>領用人</th>
+                <th>表格六／七檢驗</th>
+                <th>狀態</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table></div>`
+        : ''}
+    </div>
+    ${pagerBar}
+    <p class="ef-empty" id="list-empty" ${rowsHtml ? 'hidden' : ''}>沒有符合篩選條件的地盤工具。</p>`;
+}
+
+function renderToolDetail(state, tool) {
+  if (!tool) return missingRecord('地盤工具', '#/tools');
+  const cat = toolCatOf(tool.category);
+  const comp = toolComplianceInfo(tool);
+  const cust = personById(tool.custodianId);
+  const logs = (state.toolLogs || [])
+    .filter((l) => l.toolId === tool.id)
+    .slice()
+    .sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const repairs = (state.repairs || []).filter((r) => r.assetKind === 'tool' && r.toolId === tool.id);
+
+  const siteOpts = SITE_PRESETS.map(
+    (s) => `<option value="${esc(s.name)}"${s.name === tool.site ? ' selected' : ''}>${esc(s.name)}</option>`,
+  ).join('');
+  const peopleOpts = (state.people || [])
+    .map((p) => `<option value="${esc(p.id)}"${p.id === tool.custodianId ? ' selected' : ''}>${esc(p.name)}（${esc(p.title)}）</option>`)
+    .join('');
+
+  const logRows = logs
+    .map((l) => {
+      const actor = personById(l.actorId);
+      const keeper = personById(l.custodianId);
+      const kindMap = { checkout: '領用調撥', return: '歸還入倉', inspect: '安全複檢', renew: '證書續期' };
+      return `<tr>
+        <td>${esc(fmtStamp(l.at))}</td>
+        <td><span class="ef-state ${l.kind === 'renew' || l.kind === 'inspect' ? 'is-ok' : ''}">${esc(kindMap[l.kind] || l.kind)}</span></td>
+        <td>${esc(l.fromSite && l.fromSite !== l.toSite ? `${l.fromSite} → ${l.toSite}` : l.toSite || '—')}</td>
+        <td>${esc(keeper?.name || '—')}</td>
+        <td>${esc(actor?.name || '—')}</td>
+        <td>${esc(l.note || '—')}</td>
+      </tr>`;
+    })
+    .join('');
+
+  return `<div class="dossier-page">
+    <p class="ef-crumb" style="margin:0"><a href="#/tools">地盤工具與籠具</a><span>${esc(tool.code)}</span></p>
+    <header class="dossier-banner">
+      <div class="ef-tri" aria-hidden="true"><i></i><i></i><i></i></div>
+      <div class="dossier-banner-inner">
+        <div class="dossier-id-group">
+          <span class="dossier-code">${esc(tool.code)}</span>
+          <div class="dossier-heading">
+            <div class="dossier-title-row">
+              <h1 tabindex="-1">${esc(tool.name)}</h1>
+              <span class="ef-state ${comp.alert ? 'is-alert' : ''}">${esc(tool.status)}</span>
+            </div>
+            <p class="dossier-meta-line">${esc(cat.name)} (${esc(cat.en)}) · ${esc(tool.company)} · ${esc(tool.discipline)} · ${esc(tool.spec)} · SWL / 容量 ${esc(tool.swl || '—')}</p>
+          </div>
+        </div>
+        <div class="dossier-banner-acts">
+          <button class="ef-btn small" type="button" data-act="print-page">列印 / PDF</button>
+          <a class="ef-btn go small" href="#/repairs/new?tool=${esc(tool.code)}">+ 填寫維修單</a>
+          <a class="ef-btn small" href="#/tools/${esc(tool.code)}/edit">編輯資料</a>
+          <button class="ef-btn small danger" type="button" data-act="delete-tool" data-id="${esc(tool.id)}">刪除</button>
+        </div>
+      </div>
+    </header>
+
+    <div class="dossier-grid">
+      <aside class="dossier-side">
+        <section class="ef-panel hud-corner">
+          <h2><span class="ef-pair"><span class="ef-eyebrow slash">Safety Compliance</span><span>安全檢驗狀態</span></span><span class="ef-state ${comp.alert ? 'is-alert' : ''}">${esc(comp.label)}</span></h2>
+          <ul class="ef-ledger">
+            ${infoRow('安全負荷 / 容量', esc(tool.swl || '—'))}
+            ${infoRow('表格六／七編號', esc(tool.certNo || (cat.needsCert ? '未填寫' : '免法定吊檢')))}
+            ${infoRow('檢驗到期日期', esc(tool.certExpiresOn ? fmtDate(tool.certExpiresOn) : '—'))}
+          </ul>
+          ${cat.needsCert ? `<p class="ef-actions" style="margin-top:0.75rem"><button class="ef-btn small go" type="button" data-act="renew-tool-cert" data-id="${esc(tool.id)}">完成半年複檢 (+6 個月)</button></p>` : ''}
+        </section>
+
+        <section class="ef-panel hud-corner">
+          <h2><span class="ef-pair"><span class="ef-eyebrow slash">Tool Profile</span><span>基本規格與保管人</span></span></h2>
+          <ul class="ef-ledger">
+            ${infoRow('目前地點', esc(tool.site))}
+            ${infoRow('領用責任人', esc(cust ? `${cust.name} (${cust.title})` : '未指派'))}
+            ${infoRow('所屬公司', esc(tool.company))}
+            ${infoRow('工程類別', esc(tool.discipline))}
+            ${infoRow('規格尺寸', esc(tool.spec))}
+            ${tool.note ? infoRow('備註', esc(tool.note)) : ''}
+          </ul>
+        </section>
+      </aside>
+
+      <div class="dossier-main">
+        <div class="grid-2">
+          <section class="ef-panel hud-corner">
+            <h2><span class="ef-pair"><span class="ef-eyebrow slash">Checkout / Return</span><span>領用調撥與歸還入倉</span></span></h2>
+            <form class="ef-form stack" id="tool-transfer-form">
+              <label class="field"><span>目標地盤／屯門工場</span><select name="site">${siteOpts}</select></label>
+              <label class="field"><span>簽收／保管責任人</span><select name="custodianId">${peopleOpts}</select></label>
+              <label class="field"><span>更新狀態</span><select name="status">${TOOL_STATUSES.map((s) => `<option value="${esc(s)}"${s === tool.status ? ' selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
+              <label class="field"><span>調撥 / 簽收備註</span><input name="note" placeholder="例如：派送至啟德跑道區配吊機使用"></label>
+              <p class="ef-actions">
+                <button class="ef-btn go small" type="button" data-act="transfer-tool" data-id="${esc(tool.id)}">確認領用／調撥</button>
+                <button class="ef-btn small" type="button" data-act="return-tool" data-id="${esc(tool.id)}">一鍵歸還屯門工場</button>
+              </p>
+            </form>
+          </section>
+
+          <section class="ef-panel hud-corner">
+            <h2><span class="ef-pair"><span class="ef-eyebrow slash">Field Inspection</span><span>安全巡檢與狀態紀錄</span></span></h2>
+            <form class="ef-form stack" id="tool-inspect-form">
+              <label class="field"><span>巡檢結果</span><select name="result">
+                <option value="pass">合格 — 結構／門鎖／吊耳／閥門正常</option>
+                <option value="fail">發現異常 — 轉為「待檢驗／維修」</option>
+              </select></label>
+              <label class="field"><span>巡檢紀錄（例：門鎖、吊環焊縫、水缸無滲漏）</span><input name="note" placeholder="填寫本次現場檢查細節..."></label>
+              <p class="ef-actions"><button class="ef-btn go small" type="button" data-act="inspect-tool" data-id="${esc(tool.id)}">寫入巡檢紀錄</button></p>
+            </form>
+          </section>
+        </div>
+
+        <section class="ef-panel hud-corner">
+          <h2><span class="ef-pair"><span class="ef-eyebrow slash">Custody &amp; Audit Log</span><span>領用調撥與巡檢履歷 (${logs.length})</span></span></h2>
+          ${logRows ? `<div class="ef-table-wrap"><table class="ef-table"><thead><tr><th>時間</th><th>動作</th><th>地點變動</th><th>領用人</th><th>紀錄人員</th><th>備註</th></tr></thead><tbody>${logRows}</tbody></table></div>` : '<p class="ef-empty">暫無領用或巡檢紀錄。</p>'}
+        </section>
+
+        <section class="ef-panel hud-corner">
+          <h2>
+            <span class="ef-pair"><span class="ef-eyebrow slash">Work Orders</span><span>維修工單紀錄 (${repairs.length})</span></span>
+            <a class="ef-btn small go" href="#/repairs/new?tool=${esc(tool.code)}">+ 開立維修單</a>
+          </h2>
+          ${repairs.length ? `<ul class="ef-records">${repairs.map((r, i) => repairRecord(state, r, i === 0)).join('')}</ul>` : '<p class="ef-empty">此地盤工具目前沒有維修工單紀錄。</p>'}
+        </section>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderToolForm(state, tool, extras = {}) {
+  const cache = extras.formCache || {};
+  const val = (k, fb = '') => (k in cache ? cache[k] : tool ? (tool[k] ?? fb) : fb);
+  const cat = val('category', 'MAN_CAGE');
+  const code = val('code', tool?.code || nextToolCode(cat));
+  const catOpts = TOOL_CATEGORIES.map((c) => `<option value="${esc(c.code)}"${c.code === cat ? ' selected' : ''}>${esc(c.name)} (${esc(c.en)})</option>`).join('');
+  const compOpts = COMPANIES.map((c) => `<option value="${esc(c)}"${c === val('company', '建榮') ? ' selected' : ''}>${esc(c)}</option>`).join('');
+  const discOpts = DISCIPLINES.map((d) => `<option value="${esc(d.code)}"${d.code === val('discipline', 'BP') ? ' selected' : ''}>${esc(d.code)} ${esc(d.name)}</option>`).join('');
+  const siteOpts = SITE_PRESETS.map((s) => `<option value="${esc(s.name)}"${s.name === val('site', '屯門工場') ? ' selected' : ''}>${esc(s.name)}</option>`).join('');
+  const statusOpts = TOOL_STATUSES.map((s) => `<option value="${esc(s)}"${s === val('status', '在倉待命') ? ' selected' : ''}>${esc(s)}</option>`).join('');
+  const peopleOpts = (state.people || [])
+    .map((p) => `<option value="${esc(p.id)}"${p.id === val('custodianId', 'p-pang-wh') ? ' selected' : ''}>${esc(p.name)}（${esc(p.title)}）</option>`)
+    .join('');
+
+  return `${head(tool ? '編輯地盤工具' : '登記地盤工具', tool ? 'Edit Site Tool' : 'New Site Tool', tool ? tool.code : '自動生成 TL- 分類編號')}
+    <section class="ef-panel"><form class="ef-form stack" id="tool-form">
+      ${extras.notice || ''}
+      <div class="grid-2">
+        ${field('工具編號', 'code', code, '例如 TL-MC04')}
+        <label class="field"><span>工具類別</span><select name="category" data-tool-cat>${catOpts}</select></label>
+        ${field('名稱', 'name', val('name', ''), '例如 雙人標準吊人籠 / 20m³ 鋼製水缸')}
+        ${field('SWL 安全負荷 / 容量', 'swl', val('swl', ''), '例如 500 kg / 1,000 kg / 20 m³')}
+        ${field('規格尺寸', 'spec', val('spec', ''), '例如 1.2×1.2×2.2m · 限載 2 人')}
+        <label class="field"><span>所屬公司</span><select name="company">${compOpts}</select></label>
+        <label class="field"><span>工程類別</span><select name="discipline">${discOpts}</select></label>
+        <label class="field"><span>所在地盤／工場</span><select name="site">${siteOpts}</select></label>
+        <label class="field"><span>領用／保管責任人</span><select name="custodianId">${peopleOpts}</select></label>
+        <label class="field"><span>當前狀態</span><select name="status">${statusOpts}</select></label>
+        ${field('表格六／七證書編號', 'certNo', val('certNo', ''), '非吊運類（如水缸）可留空')}
+        ${field('檢驗到期日', 'certExpiresOn', val('certExpiresOn', ''), '每 6 個月複檢到期日', 'date')}
+      </div>
+      ${field('備註', 'note', val('note', ''))}
+      <p class="ef-actions">
+        <button class="ef-btn go" type="button" data-act="save-tool" data-id="${esc(tool?.id || '')}">保存地盤工具</button>
+        <a class="ef-btn" href="${tool ? `#/tools/${esc(tool.code)}` : '#/tools'}">取消</a>
+      </p>
+    </form></section>`;
+}
+
+function transferStatusMeta(code) {
+  return TRANSFER_STATUSES.find((s) => s.code === code) || TRANSFER_STATUSES[0];
+}
+
+function transferAssetHref(tr) {
+  if (tr.assetKind === 'drill') return `#/drills/${encodeURIComponent(tr.assetCode)}`;
+  if (tr.assetKind === 'tool') return `#/tools/${encodeURIComponent(tr.assetCode)}`;
+  return `#/machines/${encodeURIComponent(tr.assetCode)}`;
+}
+
+function renderTransfersPage(state, query = {}, extras = {}) {
+  const all = (state.transfers || []).slice().sort((a, b) => String(b.number).localeCompare(String(a.number)));
+  const activeStatus = query.status || '';
+  const activeKind = query.kind || '';
+  const filtered = all.filter(
+    (t) => (!activeStatus || t.status === activeStatus) && (!activeKind || t.assetKind === activeKind),
+  );
+
+  const pendingCount = all.filter((t) => t.status === 'pending').length;
+  const approvedCount = all.filter((t) => t.status === 'approved').length;
+  const transitCount = all.filter((t) => t.status === 'in_transit').length;
+  const doneCount = all.filter((t) => t.status === 'completed').length;
+
+  const statusChips = [
+    ['', '全部申請', all.length],
+    ...TRANSFER_STATUSES.map((s) => [s.code, s.label, all.filter((t) => t.status === s.code).length]),
+  ];
+  const kindChips = [
+    ['', '全部類別', all.length],
+    ['machine', '機械設備', all.filter((t) => t.assetKind === 'machine').length],
+    ['drill', '編號鑽具', all.filter((t) => t.assetKind === 'drill').length],
+    ['tool', '地盤工具', all.filter((t) => t.assetKind === 'tool').length],
+  ];
+
+  const rowsHtml = filtered
+    .map((tr) => {
+      const meta = transferStatusMeta(tr.status);
+      const req = personById(tr.requesterId);
+      const app = personById(tr.approverId);
+      const kindLabel = tr.assetKind === 'drill' ? '鑽具' : tr.assetKind === 'tool' ? '地盤工具' : '機械';
+      const stCls =
+        tr.status === 'pending' || tr.status === 'in_transit' || tr.status === 'rejected'
+          ? 'is-alert'
+          : tr.status === 'completed'
+            ? 'is-ok'
+            : '';
+
+      let actionBtns = '';
+      if (tr.status === 'pending') {
+        actionBtns = `<button class="ef-btn small go" type="button" data-act="open-transfer-step" data-id="${esc(tr.id)}" data-next="approved">批核</button>
+          <button class="ef-btn small danger" type="button" data-act="open-transfer-step" data-id="${esc(tr.id)}" data-next="rejected">駁回</button>`;
+      } else if (tr.status === 'approved') {
+        actionBtns = `<button class="ef-btn small go" type="button" data-act="open-transfer-step" data-id="${esc(tr.id)}" data-next="in_transit">確認出車</button>`;
+      } else if (tr.status === 'in_transit') {
+        actionBtns = `<button class="ef-btn small go" type="button" data-act="open-transfer-step" data-id="${esc(tr.id)}" data-next="completed">確認簽收</button>`;
+      }
+
+      return `<tr data-search-row>
+        <td><button type="button" class="ef-tag${tr.status === 'pending' || tr.status === 'in_transit' ? ' is-current' : ''}" style="border:0;cursor:pointer" data-act="inspect-transfer" data-id="${esc(tr.id)}">${esc(tr.number)}</button></td>
+        <td>
+          <a href="${transferAssetHref(tr)}" style="font-weight:800;text-decoration:none;color:inherit">${esc(tr.assetCode)} · ${esc(tr.assetName)}</a>
+          <div class="ef-field" style="font-size:0.74rem">${esc(kindLabel)} · ${esc(tr.reason)}</div>
+        </td>
+        <td><strong>${esc(tr.fromSite)}</strong> → <strong>${esc(tr.toSite)}</strong></td>
+        <td><span class="ef-field">${esc(fmtDate(tr.requestedDate))}</span></td>
+        <td>${esc(req?.name || '—')}${app ? `<div class="ef-field" style="font-size:0.72rem">批：${esc(app.name)}</div>` : ''}</td>
+        <td><span class="ef-state ${stCls}">${esc(meta.label)}</span></td>
+        <td>
+          <div style="display:flex;gap:0.35rem;flex-wrap:wrap;align-items:center">
+            ${actionBtns}
+            <button class="ef-btn small" type="button" data-act="inspect-transfer" data-id="${esc(tr.id)}">追蹤</button>
+          </div>
+        </td>
+      </tr>`;
+    })
+    .join('');
+
+  return `${head('設備調動申請與審批追蹤', 'Equipment Mobilization & Approval', '地盤提交調動申請 → 管理層批核 → 工場出車（自動標示調遷）→ 地盤簽收（自動更新地盤與地圖座標）')}
+    <section class="kpi-grid" aria-label="設備調動概況">
+      <a class="kpi-card hud-corner is-signal" href="#/transfers?status=pending"><div class="kpi-top"><span class="ef-eyebrow slash">Pending Approval</span><span class="ef-tag is-current">待審批</span></div><p class="kpi-num">${pendingCount}<small>宗</small></p><p class="kpi-sub">等待管理層批核派車</p></a>
+      <a class="kpi-card hud-corner" href="#/transfers?status=approved"><div class="kpi-top"><span class="ef-eyebrow slash">Ready to Ship</span><span class="ef-tag">已批核待出車</span></div><p class="kpi-num">${approvedCount}<small>宗</small></p><p class="kpi-sub">已批准，待工場裝車出發</p></a>
+      <a class="kpi-card hud-corner" href="#/transfers?status=in_transit"><div class="kpi-top"><span class="ef-eyebrow slash">In Transit</span><span class="ef-state ${transitCount ? 'is-alert' : ''}">運送調遷中</span></div><p class="kpi-num">${transitCount}<small>宗</small></p><p class="kpi-sub">運送途中，待目標地盤簽收</p></a>
+      <a class="kpi-card hud-corner" href="#/transfers?status=completed"><div class="kpi-top"><span class="ef-eyebrow slash">Delivered</span><span class="ef-tag">已送達簽收</span></div><p class="kpi-num">${doneCount}<small>宗</small></p><p class="kpi-sub">已同步更新設備地盤與座標</p></a>
+    </section>
+
+    <div class="view-toolbar">
+      ${searchBox('搜尋調動單號 (TR-2026-)、設備編號、起點／目標地盤或申請人...', extras.q)}
+      <div class="toolbar-right">
+        <button class="ef-btn small" type="button" data-act="export-csv" data-kind="transfers">匯出調動報表 (.csv)</button>
+        <button class="ef-btn go small" type="button" data-act="open-transfer-new">+ 申請設備調動</button>
+      </div>
+    </div>
+
+    ${chipRow('審批進度', statusChips, 'status', activeStatus)}
+    ${chipRow('設備類別', kindChips, 'kind', activeKind)}
+
+    <div id="list-slot">
+      ${rowsHtml
+        ? `<div class="ef-table-wrap"><table class="ef-table">
+            <thead>
+              <tr>
+                <th>調動單號</th>
+                <th>調動設備與原因</th>
+                <th>起點 → 目標地盤</th>
+                <th>預計日期</th>
+                <th>申請 / 批核</th>
+                <th>狀態</th>
+                <th>審批與追蹤</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table></div>`
+        : ''}
+    </div>
+    <p class="ef-empty" id="list-empty" ${rowsHtml ? 'hidden' : ''}>沒有符合篩選條件的調動申請紀錄。</p>`;
+}
+
+export function renderTransferNewDialog(state, assetKind = 'machine') {
+  const kind = ['machine', 'drill', 'tool'].includes(assetKind) ? assetKind : 'machine';
+  let assetOpts = '';
+  if (kind === 'drill') {
+    assetOpts = (state.drills || [])
+      .filter((d) => d.status !== '報廢')
+      .sort((a, b) => a.code.localeCompare(b.code))
+      .map((d) => `<option value="${esc(d.id)}">${esc(d.code)} ${esc(d.name)}（現駐：${esc(d.site)}）</option>`)
+      .join('');
+  } else if (kind === 'tool') {
+    assetOpts = (state.siteTools || [])
+      .filter((t) => t.status !== '報廢')
+      .sort((a, b) => a.code.localeCompare(b.code))
+      .map((t) => `<option value="${esc(t.id)}">${esc(t.code)} ${esc(t.name)}（現駐：${esc(t.site)}）</option>`)
+      .join('');
+  } else {
+    assetOpts = (state.machines || [])
+      .filter((m) => m.status !== '停用')
+      .sort((a, b) => a.code.localeCompare(b.code))
+      .map((m) => `<option value="${esc(m.id)}">${esc(m.code)} ${esc(m.manufacturer)} ${esc(m.model)}（現駐：${esc(m.site)} · ${esc(m.status)}）</option>`)
+      .join('');
+  }
+  const siteOpts = SITE_PRESETS.map((s) => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join('');
+  return `<div class="ef-panel vault-panel">
+    <p class="ef-eyebrow slash">New Mobilization Request // 地盤調動申請</p>
+    <h2>申請設備跨地盤調動</h2>
+    <form class="ef-form stack" id="transfer-new-form">
+      <div class="grid-2">
+        <label class="field">
+          <span>設備類別</span>
+          <select name="assetKind" data-transfer-kind>
+            <option value="machine"${kind === 'machine' ? ' selected' : ''}>機械設備</option>
+            <option value="drill"${kind === 'drill' ? ' selected' : ''}>獨立編號鑽具</option>
+            <option value="tool"${kind === 'tool' ? ' selected' : ''}>地盤工具與籠具</option>
+          </select>
+        </label>
+        <label class="field"><span>預計調動日期</span><input name="requestedDate" type="date" value="${esc(today())}" required></label>
+      </div>
+      <label class="field"><span>選擇調動設備（自動帶入目前所在地盤）</span><select name="assetId">${assetOpts}</select></label>
+      <label class="field"><span>目標地盤／屯門工場</span><select name="toSite">${siteOpts}</select></label>
+      <label class="field"><span>申請調動原因與工程需求</span><input name="reason" placeholder="例如：啟德 B 區開樁急需吊機支援 / 拉回工場半年複檢" required></label>
+      <p class="ef-actions">
+        <button class="ef-btn go" type="button" data-act="submit-transfer-new">提交調動申請</button>
+        <button class="ef-btn" type="button" data-close>取消</button>
+      </p>
+    </form>
+  </div>`;
+}
+
+export function renderTransferStepDialog(tr, nextStatus) {
+  if (!tr) return '';
+  const labels = {
+    approved: { title: '批核設備調動申請', btn: '確認批核通過', ph: '例如：安排 45 噸低架拖頭明早 08:00 裝車' },
+    rejected: { title: '駁回調動申請', btn: '確認駁回', ph: '請填寫駁回原因（例如：設備維修中或工區仍在使用）' },
+    in_transit: { title: '確認工場／運輸組出車', btn: '確認出車運送', ph: '例如：拖頭車牌 KW-8821 已裝車出發（機械將自動標為「調遷」）' },
+    completed: { title: '目標地盤確認送達簽收', btn: '確認簽收並更新地盤', ph: '例如：設備已安全卸貨就位（將自動更新設備地盤與地圖座標）' },
+  };
+  const cfg = labels[nextStatus] || labels.approved;
+  return `<div class="ef-panel vault-panel">
+    <p class="ef-eyebrow slash">${esc(tr.number)} // Workflow Transition</p>
+    <h2>${esc(cfg.title)}</h2>
+    <p class="ef-lede" style="margin-bottom:0.75rem"><strong>${esc(tr.assetCode)} ${esc(tr.assetName)}</strong>：${esc(tr.fromSite)} → <strong>${esc(tr.toSite)}</strong></p>
+    <form class="ef-form stack" id="transfer-step-form">
+      <label class="field"><span>審批 / 運輸 / 簽收備註</span><input name="note" placeholder="${esc(cfg.ph)}"></label>
+      <p class="ef-actions">
+        <button class="ef-btn ${nextStatus === 'rejected' ? 'danger' : 'go'}" type="button" data-act="confirm-transfer-step" data-id="${esc(tr.id)}" data-next="${esc(nextStatus)}">${esc(cfg.btn)}</button>
+        <button class="ef-btn" type="button" data-close>取消</button>
+      </p>
+    </form>
+  </div>`;
+}
+
+export function renderTransferDetailDialog(tr) {
+  if (!tr) return '';
+  const meta = transferStatusMeta(tr.status);
+  const rows = (tr.timeline || [])
+    .slice()
+    .reverse()
+    .map((ev) => {
+      const m = transferStatusMeta(ev.status);
+      const actor = personById(ev.actorId);
+      return `<tr>
+        <td>${esc(fmtStamp(ev.at))}</td>
+        <td><span class="ef-state ${ev.status === 'completed' ? 'is-ok' : ev.status === 'rejected' ? 'is-alert' : ''}">${esc(m.label)}</span></td>
+        <td>${esc(actor?.name || '—')}</td>
+        <td>${esc(ev.note || '—')}</td>
+      </tr>`;
+    })
+    .join('');
+  return `<div class="ef-panel vault-panel">
+    <p class="ef-eyebrow slash">Mobilization Tracking // ${esc(tr.number)}</p>
+    <h2>${esc(tr.assetCode)} ${esc(tr.assetName)} <span class="ef-state ${tr.status === 'completed' ? 'is-ok' : 'is-alert'}">${esc(meta.label)}</span></h2>
+    <ul class="ef-ledger" style="margin:0.65rem 0">
+      ${infoRow('調動路線', `${esc(tr.fromSite)} → <strong>${esc(tr.toSite)}</strong>`)}
+      ${infoRow('預計日期', esc(fmtDate(tr.requestedDate)))}
+      ${infoRow('申請原因', esc(tr.reason || '—'))}
+      ${tr.transportNote ? infoRow('最新批核／運輸備註', esc(tr.transportNote)) : ''}
+    </ul>
+    <div class="meter-scroll" style="max-height:15rem">
+      <table class="ef-table">
+        <thead><tr><th>時間</th><th>狀態節點</th><th>操作人</th><th>備註紀錄</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+    <p class="ef-actions" style="margin-top:0.85rem">
+      <a class="ef-btn small" href="${transferAssetHref(tr)}">開啟設備檔案 →</a>
+      <button class="ef-btn go small" type="button" data-close>關閉</button>
+    </p>
+  </div>`;
+}
+
 function renderLater(zh, en, sentence) {
   return `${head(zh, en, '階段二規劃模組 // STAGED MODULE')}
     <section class="ef-panel hud-corner">
@@ -4487,6 +5166,14 @@ function repairSubject(state, repair) {
       code: drill?.code || '鑽具',
       name: drill?.name || '鑽具設備',
       href: drill ? `#/drills/${encodeURIComponent(drill.code)}` : '#/drills',
+    };
+  }
+  if (repair.assetKind === 'tool') {
+    const tool = (state.siteTools || []).find((item) => item.id === repair.toolId);
+    return {
+      code: tool?.code || '工具',
+      name: tool?.name || '地盤工具',
+      href: tool ? `#/tools/${encodeURIComponent(tool.code)}` : '#/tools',
     };
   }
   const machine = machineById(repair.machineId);

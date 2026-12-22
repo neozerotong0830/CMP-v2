@@ -194,9 +194,15 @@ test('fleet seed generates 100+ machines across 10 types and groups cleanly by H
   assert.equal(allMachinesSearch.includes('GE38'), true);
 
   const hoursHtml = renderRoute({ path: '/hours', parts: ['hours'], query: {} }, { state, user: state.people[0], meterDraft: { date: '2026-12-16', rows: [{ machineId: state.machines[0].id, reading: '' }] } });
+  assert.equal(hoursHtml.includes('01 維修工單紀錄'), true);
+  assert.equal(hoursHtml.includes('02 機鐘批次打卡'), true);
   assert.equal(hoursHtml.includes('data-batch-site'), true);
   assert.equal(hoursHtml.includes('data-meter-search'), true);
   assert.equal(hoursHtml.includes('type="hidden" data-meter-machine'), true);
+
+  const repairsHubHtml = renderRoute({ path: '/repairs', parts: ['repairs'], query: {} }, { state, user: state.people[0] });
+  assert.equal(repairsHubHtml.includes('01 維修工單紀錄'), true);
+  assert.equal(repairsHubHtml.includes('02 機鐘批次打卡'), true);
 
   // Phase 2: Overhaul schedule, meter watch alerts, tiered PM advisor, CSV batch import, cert renewal & print actions
   assert.equal(fleetHtml.includes('機鐘分級保養建議與臨期清單'), true);
@@ -244,6 +250,24 @@ test('fleet seed generates 100+ machines across 10 types and groups cleanly by H
   assert.equal(drillDetailHtml.includes('進尺損耗壽命'), true);
   assert.equal(drillDetailHtml.includes('地盤調撥與配對鑽機'), true);
   assert.equal(drillDetailHtml.includes('紀錄本次鑽進進尺'), true);
+
+  // Phase 3.2: Site Tools (#/tools — 180+ items in high-density list/table mode)
+  assert.equal(state.siteTools.length >= 150, true);
+  const toolsListHtml = renderRoute({ path: '/tools', parts: ['tools'], query: {} }, { state, user: state.people[0] });
+  assert.equal(toolsListHtml.includes('地盤工具與吊運籠具清冊'), true);
+  assert.equal(toolsListHtml.includes('ef-table'), true);
+  assert.equal(toolsListHtml.includes('pager-bar'), true);
+  assert.equal((toolsListHtml.match(/data-search-row/g) || []).length, 30);
+  const toolDetailHtml = renderRoute({ path: '/tools/TL-MC01', parts: ['tools', 'TL-MC01'], query: {} }, { state, user: state.people[0] });
+  assert.equal(toolDetailHtml.includes('完成半年複檢'), true);
+  assert.equal(toolDetailHtml.includes('領用調撥與歸還入倉'), true);
+
+  // Equipment Mobilization & Approval Workflow (#/transfers)
+  assert.equal(state.transfers.length >= 6, true);
+  const transfersHtml = renderRoute({ path: '/transfers', parts: ['transfers'], query: {} }, { state, user: state.people[0] });
+  assert.equal(transfersHtml.includes('設備調動申請與審批追蹤'), true);
+  assert.equal(transfersHtml.includes('TR-2026-006'), true);
+  assert.equal(transfersHtml.includes('open-transfer-new'), true);
 });
 
 test('all required static assets, variable fonts, and SVG technical schematics exist and are non-empty', () => {

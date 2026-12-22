@@ -1,4 +1,4 @@
-import { CERT_FORMS, COMPANIES, DRILL_CATEGORIES, MACHINE_TYPES, SITE_PRESETS } from './catalog.js';
+import { CERT_FORMS, COMPANIES, DRILL_CATEGORIES, MACHINE_TYPES, SITE_PRESETS, TOOL_CATEGORIES } from './catalog.js';
 import { addDays, today, uid } from './format.js';
 import { PLANT_2026 } from './plant2026.js';
 import { SI_PLANT_2026 } from './si2026.js';
@@ -794,6 +794,253 @@ function seedRodLogs(day) {
   ];
 }
 
+function seedSiteTools(day) {
+  const row = (code, category, name, company, discipline, spec, swl, certNo, certExpiresOn, site, custodianId, status, note = '') => ({
+    id: `tl-${code.toLowerCase()}`,
+    code,
+    category,
+    name,
+    company,
+    discipline,
+    spec,
+    swl,
+    certNo,
+    certExpiresOn,
+    site,
+    custodianId,
+    status,
+    note,
+    updatedOn: day,
+  });
+
+  const featured = [
+    row('TL-MC01', 'MAN_CAGE', '雙人標準吊人籠 (配頂棚)', '建榮', 'BP', '1.2×1.2×2.2m · 限載 2 人 · 內開防墜門', '500 kg', 'LALG-F7-2026-401', addDays(day, -5), '啟德跑道區', 'p-pang-kh', '地盤使用中', '表格七已過期 5 日，暫停吊人作業待複檢'),
+    row('TL-MC02', 'MAN_CAGE', '雙人標準吊人籠', '建榮', 'BP', '1.2×1.2×2.2m · 限載 2 人 · 配四腳吊鏈', '500 kg', 'LALG-F7-2026-412', addDays(day, 14), '古洞北新發展區', 'p-kam-ch', '地盤使用中', '距離半年表格七複檢尚餘 14 日'),
+    row('TL-MC03', 'MAN_CAGE', '單人樁井檢修吊籠', '建榮', 'BP', 'Ø0.9×2.1m 圓柱型 · 限載 1 人', '300 kg', 'LALG-F7-2026-430', addDays(day, 95), '屯門工場', 'p-pang-wh', '在倉待命', '已完成半年檢驗及安全扣測試'),
+    row('TL-GC01', 'GAS_CAGE', '四樽裝防爆風煤籠', '建榮', 'BP', '氧氣×2 + 乙炔×2 · 配防火隔板及吊耳', '1,000 kg', 'LALG-F7-2026-508', addDays(day, 8), '啟德跑道區', 'p-to-kl', '地盤使用中', '臨近半年檢驗，鎖鏈完整'),
+    row('TL-GC02', 'GAS_CAGE', '雙樽裝流動風煤籠', '鑽達', 'DTH', '氧氣×1 + 乙炔×1 · 附推輪與吊環', '600 kg', 'LALG-F7-2026-515', addDays(day, 72), '古洞北新發展區', 'p-chow-cl', '地盤使用中', ''),
+    row('TL-GC03', 'GAS_CAGE', '六樽裝重型氣樽吊籠', '建榮', 'BP', '6 樽位 · 強化角鐵框 · 四點吊裝', '1,500 kg', 'LALG-F7-2026-522', addDays(day, -12), '屯門第54區', 'p-chan-kc', '待檢驗／維修', '底板鏽蝕需補焊並重辦表格六／七'),
+    row('TL-WT01', 'WATER_TANK', '20 m³ 鋼製儲水缸', '建榮', 'BP', '4.8×2.2×2.0m · 配 4" 進排水閘閥', '20 m³', '', '', '啟德跑道區', 'p-chan-ch', '地盤使用中', '供應 RCD01 循環水池'),
+    row('TL-WT02', 'WATER_TANK', '30 m³ 泥漿沉澱水缸', '建榮', 'BP', '6.0×2.4×2.2m · 內設三格溢流隔板', '30 m³', '', '', '洪水橋新發展區', 'p-chan-ch', '地盤使用中', ''),
+    row('TL-WT03', 'WATER_TANK', '10 m³ 探土專用清水缸', '鑽達', 'SI', '3.0×1.8×1.9m · 鍍鋅防鏽內壁', '10 m³', '', '', '西九龍高鐵上蓋', 'p-lin-cy', '地盤使用中', ''),
+    row('TL-CG01', 'MATERIAL_CAGE', '重型鋼網吊料籠', '建榮', 'BP', '2.0×1.5×1.2m · 雙開前門', '2,500 kg', 'LALG-F7-2026-604', addDays(day, 64), '啟德跑道區', 'p-pang-kh', '地盤使用中', ''),
+    row('TL-LG01', 'LIFTING_GEAR', '四腳合金吊鏈連安全鉤組', '建榮', 'BP', 'Ø16mm G80 合金鏈 · 4.0m 長', '17 t', 'LALG-F7-2026-701', addDays(day, 5), '啟德跑道區', 'p-pang-kh', '地盤使用中', '色碼半年複檢尚餘 5 日'),
+    row('TL-EQ01', 'SITE_EQUIP', '重型鋼板路基箱組 (12塊)', '建榮', 'General', '6.0×1.5m × 25mm 防滑鋼板', '40 t 承載', '', '', '將軍澳第137區', 'p-chan-ch', '地盤使用中', '吊機履帶鋪墊用'),
+  ];
+
+  // Deterministic scale-up to ~180 realistic HK site tools across all 6 categories & 18 sites
+  const sites = SITE_PRESETS.map((s) => s.name);
+  const keepers = ['p-pang-kh', 'p-kam-ch', 'p-ip-kh', 'p-chow-cl', 'p-lin-cy', 'p-chan-ch', 'p-to-kl', 'p-chan-kc', 'p-pang-wh'];
+  const specs = [
+    ['MAN_CAGE', 'MC', 4, 30, '雙人標準吊人籠', '建榮', 'BP', '1.2×1.2×2.2m · 限載 2 人', '500 kg', true],
+    ['GAS_CAGE', 'GC', 4, 38, '四樽裝防爆風煤籠', '建榮', 'BP', '氧氣×2 + 乙炔×2 · 防火隔板', '1,000 kg', true],
+    ['WATER_TANK', 'WT', 4, 28, '20 m³ 鋼製儲水缸', '建榮', 'BP', '4.8×2.2×2.0m · 4" 閘閥', '20 m³', false],
+    ['MATERIAL_CAGE', 'CG', 2, 32, '重型鋼網吊料籠', '建榮', 'BP', '2.0×1.5×1.2m · 雙開門', '2,500 kg', true],
+    ['LIFTING_GEAR', 'LG', 2, 38, '四腳合金吊鏈／威也組', '建榮', 'BP', 'G80 合金鏈 · 4.0m 連安全鉤', '17 t', true],
+    ['SITE_EQUIP', 'EQ', 2, 22, '重型鋼板路基箱／圍欄組', '鑽達', 'General', '6.0×1.5m × 25mm 防滑鋼板', '40 t', false],
+  ];
+
+  const items = [...featured];
+  for (const [cat, prefix, startN, endN, baseName, comp, disc, spec, swl, needsCert] of specs) {
+    for (let n = startN; n <= endN; n += 1) {
+      const code = `TL-${prefix}${String(n).padStart(2, '0')}`;
+      const inDepot = n % 4 === 0;
+      const site = inDepot ? '屯門工場' : sites[(n * 5 + prefix.charCodeAt(0)) % sites.length];
+      const custodianId = inDepot ? 'p-pang-wh' : keepers[(n * 3 + prefix.charCodeAt(1)) % keepers.length];
+      const isRepair = !inDepot && n % 19 === 0;
+      const status = isRepair ? '待檢驗／維修' : inDepot ? '在倉待命' : '地盤使用中';
+      const dayOffset = ((n * 29) % 190) - 12;
+      const certNo = needsCert ? `LALG-F7-2026-${prefix}${String(n).padStart(3, '0')}` : '';
+      const certExp = needsCert ? addDays(day, dayOffset) : '';
+      const company = n % 5 === 0 ? '鑽達' : comp;
+      items.push(row(code, cat, baseName, company, disc, spec, swl, certNo, certExp, site, custodianId, status, ''));
+    }
+  }
+  return items;
+}
+
+function seedTransfers(day, machines = [], drills = [], tools = []) {
+  const mBy = (code) => machines.find((m) => m.code === code) || machines[0];
+  const dBy = (code) => drills.find((d) => d.code === code) || drills[0];
+  const tBy = (code) => tools.find((t) => t.code === code) || tools[0];
+  const m1 = mBy('CC27');
+  const m2 = mBy('RCD01');
+  const m3 = mBy('AC50');
+  const m4 = mBy('GE14');
+  const d1 = dBy('DR-HM01');
+  const t1 = tBy('TL-MC02');
+  return [
+    {
+      id: 'tr-seed-1',
+      number: 'TR-2026-006',
+      assetKind: 'machine',
+      assetId: m1?.id || '',
+      assetCode: m1?.code || 'CC27',
+      assetName: `${m1?.manufacturer || ''} ${m1?.model || ''}`.trim() || '履帶式吊機',
+      fromSite: m1?.site || '屯門第54區',
+      toSite: '啟德跑道區',
+      requestedDate: addDays(day, 2),
+      requesterId: 'p-chan-ch',
+      approverId: '',
+      status: 'pending',
+      reason: '啟德 B 區增開大型鑽孔樁機位，需急調履帶吊機支援吊裝套管',
+      transportNote: '',
+      createdAt: `${day} 09:15`,
+      timeline: [
+        { at: `${day} 09:15`, status: 'pending', actorId: 'p-chan-ch', note: '地盤提交設備調動申請，請管理層批核派車' },
+      ],
+    },
+    {
+      id: 'tr-seed-2',
+      number: 'TR-2026-005',
+      assetKind: 'tool',
+      assetId: t1?.id || '',
+      assetCode: t1?.code || 'TL-MC02',
+      assetName: t1?.name || '雙人標準吊人籠',
+      fromSite: t1?.site || '古洞北新發展區',
+      toSite: '屯門工場',
+      requestedDate: addDays(day, 1),
+      requesterId: 'p-kam-ch',
+      approverId: '',
+      status: 'pending',
+      reason: '表格七半年檢驗將於 14 日內到期，申請拉回屯門工場安排檢驗',
+      transportNote: '',
+      createdAt: `${addDays(day, -1)} 16:40`,
+      timeline: [
+        { at: `${addDays(day, -1)} 16:40`, status: 'pending', actorId: 'p-kam-ch', note: '提交回倉複檢調動申請' },
+      ],
+    },
+    {
+      id: 'tr-seed-3',
+      number: 'TR-2026-004',
+      assetKind: 'machine',
+      assetId: m2?.id || '',
+      assetCode: m2?.code || 'RCD01',
+      assetName: `${m2?.manufacturer || ''} ${m2?.model || ''}`.trim() || '反循環鑽機',
+      fromSite: m2?.site || '啟德跑道區',
+      toSite: '古洞北新發展區',
+      requestedDate: addDays(day, 1),
+      requesterId: 'p-ng-wy',
+      approverId: 'p-chan-kw',
+      status: 'approved',
+      reason: '啟德南翼樁基完工，調往古洞北接續工程',
+      transportNote: '已批核：安排 45 噸低架拖頭於明早 08:00 啟德裝車',
+      createdAt: `${addDays(day, -2)} 10:20`,
+      timeline: [
+        { at: `${addDays(day, -2)} 10:20`, status: 'pending', actorId: 'p-ng-wy', note: '提交跨區調動申請' },
+        { at: `${addDays(day, -1)} 11:05`, status: 'approved', actorId: 'p-chan-kw', note: '批核通過，安排 45 噸低架拖頭明早 08:00 裝車' },
+      ],
+    },
+    {
+      id: 'tr-seed-4',
+      number: 'TR-2026-003',
+      assetKind: 'drill',
+      assetId: d1?.id || '',
+      assetCode: d1?.code || 'DR-HM01',
+      assetName: d1?.name || '18" 高風壓潛孔衝擊器',
+      fromSite: '屯門工場',
+      toSite: d1?.site || '古洞北新發展區',
+      requestedDate: day,
+      requesterId: 'p-chow-cl',
+      approverId: 'p-ng-wy',
+      status: 'in_transit',
+      reason: '古洞北硬岩層開孔急需 18" 高風壓衝擊器',
+      transportNote: '貨車車牌 KW-8821 已於 08:30 由屯門工場出發',
+      createdAt: `${addDays(day, -3)} 14:00`,
+      timeline: [
+        { at: `${addDays(day, -3)} 14:00`, status: 'pending', actorId: 'p-chow-cl', note: '提交鑽具調撥申請' },
+        { at: `${addDays(day, -2)} 09:30`, status: 'approved', actorId: 'p-ng-wy', note: '批核通過，准予出倉' },
+        { at: `${day} 08:30`, status: 'in_transit', actorId: 'p-pang-wh', note: '貨車 KW-8821 已裝車出發前往古洞北' },
+      ],
+    },
+    {
+      id: 'tr-seed-5',
+      number: 'TR-2026-002',
+      assetKind: 'machine',
+      assetId: m3?.id || '',
+      assetCode: m3?.code || 'AC50',
+      assetName: `${m3?.manufacturer || ''} ${m3?.model || ''}`.trim() || '高壓風機',
+      fromSite: '屯門工場',
+      toSite: m3?.site || '東涌東擴展區',
+      requestedDate: addDays(day, -5),
+      requesterId: 'p-lin-cy',
+      approverId: 'p-ng-wy',
+      status: 'completed',
+      reason: '東涌東工區增加高壓風機供氣',
+      transportNote: '已由東涌地盤人員確認送達並完成定位同步',
+      createdAt: `${addDays(day, -7)} 11:00`,
+      timeline: [
+        { at: `${addDays(day, -7)} 11:00`, status: 'pending', actorId: 'p-lin-cy', note: '提交風機調動申請' },
+        { at: `${addDays(day, -6)} 15:10`, status: 'approved', actorId: 'p-ng-wy', note: '批核通過' },
+        { at: `${addDays(day, -5)} 08:15`, status: 'in_transit', actorId: 'p-pang-wh', note: '吊機貨車出車運送' },
+        { at: `${addDays(day, -5)} 10:45`, status: 'completed', actorId: 'p-lin-cy', note: '送達東涌東擴展區簽收完成，地圖座標已同步' },
+      ],
+    },
+    {
+      id: 'tr-seed-6',
+      number: 'TR-2026-001',
+      assetKind: 'machine',
+      assetId: m4?.id || '',
+      assetCode: m4?.code || 'GE14',
+      assetName: `${m4?.manufacturer || ''} ${m4?.model || ''}`.trim() || '柴油發電機組',
+      fromSite: m4?.site || '屯門工場',
+      toSite: '將軍澳第137區',
+      requestedDate: addDays(day, -8),
+      requesterId: 'p-chan-ch',
+      approverId: 'p-cheung-yw',
+      status: 'rejected',
+      reason: '申請臨時調用發電機',
+      transportNote: '駁回：該機組正進行維修檢修，請改調 GE18',
+      createdAt: `${addDays(day, -9)} 13:20`,
+      timeline: [
+        { at: `${addDays(day, -9)} 13:20`, status: 'pending', actorId: 'p-chan-ch', note: '提交調動申請' },
+        { at: `${addDays(day, -9)} 16:00`, status: 'rejected', actorId: 'p-cheung-yw', note: '駁回：該機組正在維修中，請改申請其他可用發電機' },
+      ],
+    },
+  ];
+}
+
+function seedToolLogs(day) {
+  return [
+    {
+      id: 'tll-seed-1',
+      toolId: 'tl-tl-mc01',
+      toolCode: 'TL-MC01',
+      at: `${addDays(day, -18)} 09:00`,
+      kind: 'checkout',
+      fromSite: '屯門工場',
+      toSite: '啟德跑道區',
+      custodianId: 'p-pang-kh',
+      actorId: 'p-pang-wh',
+      note: '由彭金開簽收領用至啟德跑道區配 CC26 使用',
+    },
+    {
+      id: 'tll-seed-2',
+      toolId: 'tl-tl-wt01',
+      toolCode: 'TL-WT01',
+      at: `${addDays(day, -25)} 14:15`,
+      kind: 'checkout',
+      fromSite: '屯門工場',
+      toSite: '啟德跑道區',
+      custodianId: 'p-chan-ch',
+      actorId: 'p-pang-wh',
+      note: '出車運抵啟德跑道區接駁循環水泵',
+    },
+    {
+      id: 'tll-seed-3',
+      toolId: 'tl-tl-mc03',
+      toolCode: 'TL-MC03',
+      at: `${addDays(day, -10)} 11:30`,
+      kind: 'inspect',
+      fromSite: '屯門工場',
+      toSite: '屯門工場',
+      custodianId: 'p-pang-wh',
+      actorId: 'p-chan-ht',
+      note: '通過表格七定期檢驗，安全門鎖與焊縫合格',
+    },
+  ];
+}
+
 function seedDrillLogs(day, drills = []) {
   const logs = [];
   const sample = drills.slice(0, 6);
@@ -848,6 +1095,15 @@ export function normalize(data) {
   if (!Array.isArray(data.rodLogs)) {
     data.rodLogs = seedRodLogs(today());
   }
+  if (!Array.isArray(data.siteTools) || data.siteTools.length < 30) {
+    data.siteTools = seedSiteTools(today());
+  }
+  if (!Array.isArray(data.toolLogs)) {
+    data.toolLogs = seedToolLogs(today());
+  }
+  if (!Array.isArray(data.transfers)) {
+    data.transfers = seedTransfers(today(), data.machines || [], data.drills || [], data.siteTools || []);
+  }
   for (const m of data.machines || []) {
     if (m.status === '在場') m.status = '運作中';
     if (m.company === '協興') m.company = '建榮';
@@ -856,6 +1112,7 @@ export function normalize(data) {
     if (!repair.assetKind) repair.assetKind = 'machine';
     if (repair.engineId == null) repair.engineId = '';
     if (repair.drillId == null) repair.drillId = '';
+    if (repair.toolId == null) repair.toolId = '';
     for (const session of repair.sessions || []) {
       if (!Array.isArray(session.staffIds) || !session.staffIds.length) {
         session.staffIds = session.staffId ? [session.staffId] : [];
@@ -1009,7 +1266,7 @@ export function drillByCode(code) {
   return (state.drills || []).find((item) => item.code === code) || null;
 }
 
-export function nextDrillCode(category = 'CASING') {
+export function nextDrillCode(category = 'BIT') {
   const cat = DRILL_CATEGORIES.find((c) => c.code === category) || DRILL_CATEGORIES[0];
   const prefix = `DR-${cat.prefix}`;
   const re = new RegExp(`^DR-${cat.prefix}(\\d+)$`);
@@ -1018,6 +1275,40 @@ export function nextDrillCode(category = 'CASING') {
     .filter((n) => Number.isInteger(n));
   const next = (nums.length ? Math.max(...nums) : 0) + 1;
   return `${prefix}${String(next).padStart(2, '0')}`;
+}
+
+export function toolById(id) {
+  return (state.siteTools || []).find((item) => item.id === id) || null;
+}
+
+export function toolByCode(code) {
+  return (state.siteTools || []).find((item) => item.code === code) || null;
+}
+
+export function nextToolCode(category = 'MAN_CAGE') {
+  const cat = TOOL_CATEGORIES.find((c) => c.code === category) || TOOL_CATEGORIES[0];
+  const prefix = `TL-${cat.prefix}`;
+  const re = new RegExp(`^TL-${cat.prefix}(\\d+)$`);
+  const nums = (state.siteTools || [])
+    .map((item) => Number(re.exec(item.code)?.[1]))
+    .filter((n) => Number.isInteger(n));
+  const next = (nums.length ? Math.max(...nums) : 0) + 1;
+  return `${prefix}${String(next).padStart(2, '0')}`;
+}
+
+export function transferById(id) {
+  return (state.transfers || []).find((item) => item.id === id) || null;
+}
+
+export function nextTransferNumber() {
+  const year = today().slice(0, 4);
+  const re = new RegExp(`^TR-${year}-(\\d+)$`);
+  let max = 0;
+  for (const t of state.transfers || []) {
+    const match = re.exec(t.number);
+    if (match) max = Math.max(max, Number(match[1]));
+  }
+  return `TR-${year}-${String(max + 1).padStart(3, '0')}`;
 }
 
 export function repairByNumber(number) {

@@ -511,3 +511,22 @@ export const DRILL_CATEGORIES = [
 ];
 
 export const DRILL_STATUSES = ['運作中', '在倉待命', '翻新維修', '報廢'];
+
+export const TOOL_CATEGORIES = [
+  { code: 'MAN_CAGE', prefix: 'MC', name: '吊人籠', en: 'Man Basket', needsCert: true },
+  { code: 'GAS_CAGE', prefix: 'GC', name: '風煤籠', en: 'Gas Cylinder Cage', needsCert: true },
+  { code: 'WATER_TANK', prefix: 'WT', name: '水缸／泥漿缸', en: 'Water / Slurry Tank', needsCert: false },
+  { code: 'MATERIAL_CAGE', prefix: 'CG', name: '吊料籠／吊斗', en: 'Material Cage / Skip', needsCert: true },
+  { code: 'LIFTING_GEAR', prefix: 'LG', name: '吊運索具／威也', en: 'Lifting Slings & Gear', needsCert: true },
+  { code: 'SITE_EQUIP', prefix: 'EQ', name: '地盤附屬設施', en: 'Site Ancillary', needsCert: false },
+];
+
+export const TOOL_STATUSES = ['地盤使用中', '在倉待命', '待檢驗／維修', '報廢'];
+
+export const TRANSFER_STATUSES = [
+  { code: 'pending', label: '待審批', step: 1 },
+  { code: 'approved', label: '已批核 · 待出車', step: 2 },
+  { code: 'in_transit', label: '運送調遷中', step: 3 },
+  { code: 'completed', label: '已送達簽收', step: 4 },
+  { code: 'rejected', label: '已駁回', step: 0 },
+];

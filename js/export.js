@@ -1,4 +1,4 @@
-import { CERT_FORMS, DRILL_CATEGORIES } from './catalog.js';
+import { CERT_FORMS, DRILL_CATEGORIES, TOOL_CATEGORIES, TRANSFER_STATUSES } from './catalog.js';
 import { meterPunch } from './engines.js';
 import { certTiming, fmtMinutes, repairTotals, today } from './format.js';
 import { exportReferencedMedia, putMediaEntries } from './idb.js';
@@ -390,4 +390,54 @@ export function exportDrillsCsv(state) {
       ];
     });
   triggerDownload(`drills-${today()}.csv`, new Blob([buildCsv(headers, rows)], { type: 'text/csv;charset=utf-8' }));
+}
+
+export function exportSiteToolsCsv(state) {
+  const catMap = new Map(TOOL_CATEGORIES.map((c) => [c.code, c.name]));
+  const peopleMap = new Map((state.people || []).map((p) => [p.id, p.name]));
+  const headers = ['工具編號', '類別', '名稱', '所屬公司', '工程類別', '規格尺寸', 'SWL / 容量', '檢驗證書編號', '檢驗到期日', '所在地盤', '領用責任人', '狀態', '備註'];
+  const rows = (state.siteTools || [])
+    .slice()
+    .sort((a, b) => a.code.localeCompare(b.code))
+    .map((t) => [
+      t.code,
+      catMap.get(t.category) || t.category,
+      t.name,
+      t.company,
+      t.discipline,
+      t.spec,
+      t.swl || '—',
+      t.certNo || '免檢',
+      t.certExpiresOn || '—',
+      t.site,
+      peopleMap.get(t.custodianId) || '—',
+      t.status,
+      t.note || '',
+    ]);
+  triggerDownload(`site-tools-${today()}.csv`, new Blob([buildCsv(headers, rows)], { type: 'text/csv;charset=utf-8' }));
+}
+
+export function exportTransfersCsv(state) {
+  const peopleMap = new Map((state.people || []).map((p) => [p.id, p.name]));
+  const stMap = new Map(TRANSFER_STATUSES.map((s) => [s.code, s.label]));
+  const headers = ['調動單號', '狀態', '設備類別', '設備編號', '設備名稱', '調出起點', '目標地盤', '預計日期', '申請人', '審批人', '申請原因', '運輸/審批備註', '建立時間'];
+  const rows = (state.transfers || [])
+    .slice()
+    .sort((a, b) => String(b.number).localeCompare(String(a.number)))
+    .map((t) => [
+      t.number,
+      stMap.get(t.status) || t.status,
+      t.assetKind === 'drill' ? '鑽具' : t.assetKind === 'tool' ? '地盤工具' : '機械',
+      t.assetCode,
+      t.assetName,
+      t.fromSite,
+      t.toSite,
+      t.requestedDate,
+      peopleMap.get(t.requesterId) || '—',
+      peopleMap.get(t.approverId) || '—',
+      t.reason || '',
+      t.transportNote || '',
+      t.createdAt || '',
+    ]);
+  triggerDownload(`transfers-${today()}.csv`, new Blob([buildCsv(headers, rows)], { type: 'text/csv;charset=utf-8' }));
 }

@@ -7,6 +7,7 @@ import {
   DOC_KINDS,
   REPAIR_TYPES,
   ROLES,
+  SITE_PRESETS,
   STATUSES,
 } from './catalog.js';
 import { applyHourLink, canMount, engineIsRepairing, meterPunch, PM_TIERS, trailStamp } from './engines.js';
@@ -19,6 +20,8 @@ import {
   exportHoursCsv,
   exportMachinesCsv,
   exportRepairsCsv,
+  exportSiteToolsCsv,
+  exportTransfersCsv,
   parseAndRestoreBackup,
   previewHoursCsvImport,
 } from './export.js';
@@ -47,6 +50,10 @@ import {
   renderRodActionDialog,
   renderRoute,
   renderSpotlight,
+  renderTransferDetailDialog,
+  renderTransferNewDialog,
+  renderTransferStepDialog,
+  toolComplianceInfo,
 } from './pages.js';
 import {
   commit,
@@ -66,12 +73,17 @@ import {
   nextEngineCode,
   nextMachineCode,
   nextRepairNumber,
+  nextToolCode,
+  nextTransferNumber,
   personById,
    repairByNumber,
   replaceState,
   resetData,
   setCurrentUser,
   staffIdsOf,
+  toolByCode,
+  toolById,
+  transferById,
 } from './store.js';
 import { mountWeather } from './weather.js';
 
@@ -82,8 +94,9 @@ const TITLES = {
   drills: '鑽具',
   electrical: '電器',
   tools: '地盤工具',
-  repairs: '維修工單',
-  hours: '機鐘打卡',
+  repairs: '維修與機鐘',
+  hours: '維修與機鐘',
+  transfers: '設備調動',
   fleet: '設備總覽',
   map: '地圖分佈',
   papers: '證書及文件',
@@ -180,7 +193,7 @@ function parseHash() {
 
 function render() {
   const route = parseHash();
-  const viewKey = `${route.path}|${route.query.person || ''}|${route.query.machine || ''}|${route.query.engine || ''}|${route.query.drill || ''}|${route.query.cat || ''}|${route.query.tab || ''}|${route.query.type || ''}|${route.query.at || ''}|${route.query.site || ''}|${route.query.mstatus || ''}|${route.query.mtype || ''}|${route.query.company || ''}|${route.query.sort || ''}|${route.query.view || ''}|${route.query.page || ''}|${route.query.all || ''}|${route.query.cstatus || ''}|${route.query.cgroup || ''}`;
+  const viewKey = `${route.path}|${route.query.person || ''}|${route.query.machine || ''}|${route.query.engine || ''}|${route.query.drill || ''}|${route.query.tool || ''}|${route.query.cat || ''}|${route.query.tab || ''}|${route.query.kind || ''}|${route.query.status || ''}|${route.query.alert || ''}|${route.query.tsite || ''}|${route.query.tcert || ''}|${route.query.type || ''}|${route.query.at || ''}|${route.query.site || ''}|${route.query.mstatus || ''}|${route.query.mtype || ''}|${route.query.company || ''}|${route.query.sort || ''}|${route.query.view || ''}|${route.query.page || ''}|${route.query.all || ''}|${route.query.cstatus || ''}|${route.query.cgroup || ''}`;
   const pathChanged = route.path !== lastPath;
   const viewChanged = viewKey !== lastView;
   if (pathChanged) {
@@ -272,7 +285,7 @@ function render() {
 function paintChrome(route, user, due) {
   const section = route.parts[0] || 'overview';
   const item = (id, zh, en, href, count = 0, opts = {}) => {
-    const current = section === id;
+    const current = Array.isArray(opts.match) ? opts.match.includes(section) : section === id;
     const classes = ['sub'];
     if (opts.nest) classes.push('nest');
     if (opts.staged) classes.push('is-staged');
@@ -288,6 +301,8 @@ function paintChrome(route, user, due) {
   const repairing = state.machines.filter((machine) => machine.status === '維修中').length;
   const engineAlerts = (state.engines || []).filter((engine) => engineIsRepairing(engine, state.repairs)).length;
   const drillAlerts = (state.drills || []).filter((d) => d.status !== '報廢' && drillWearInfo(d).needsAlert).length;
+  const toolAlerts = (state.siteTools || []).filter((t) => t.status !== '報廢' && toolComplianceInfo(t).alert).length;
+  const activeTransfers = (state.transfers || []).filter((t) => t.status === 'pending' || t.status === 'in_transit').length;
   const openRepairs = state.repairs.filter((item) => item.status === 'open').length;
 
   side.innerHTML = `<a class="brand" href="#/"><span class="seal" aria-hidden="true">機</span><span><small>ENDFIELD // PLANT</small>機械部系統</span></a>
@@ -296,12 +311,12 @@ function paintChrome(route, user, due) {
     ${item('fleet', '設備總覽', 'Overview Console', '#/fleet', repairing)}
     ${item('machines', '機械名冊', 'Machines', '#/machines')}
     ${item('engines', '動力引擎', 'Engines', '#/engines', engineAlerts, { nest: true })}
-    ${item('hours', '機鐘打卡', 'Runtime Hours', '#/hours')}
     ${item('map', '地圖分佈', 'Sector Map', '#/map')}
-    ${item('repairs', '維修工單', 'Work Orders', '#/repairs', openRepairs)}
+    ${item('transfers', '設備調動', 'Mobilization', '#/transfers', activeTransfers)}
+    ${item('repairs', '維修與機鐘', 'Repairs & Hours', '#/repairs', openRepairs, { match: ['repairs', 'hours'] })}
     ${item('drills', '鑽具設備', 'Drilling Tool', '#/drills', drillAlerts)}
     ${item('electrical', '電器設備', 'Electrical', '#/electrical', 0, { staged: true })}
-    ${item('tools', '地盤工具', 'Site Tool', '#/tools', 0, { staged: true })}
+    ${item('tools', '地盤工具', 'Site Tool', '#/tools', toolAlerts)}
     ${block('03', '後勤與合規', 'Logistics')}
     ${item('papers', '證書及圖紙', 'Certificates & Docs', '#/papers', due)}
     ${item('stores', '物資倉務', 'Spare Stores', '#/stores', 0, { staged: true })}
@@ -333,14 +348,14 @@ function paintChrome(route, user, due) {
     </label>
     <button class="ef-btn small" type="button" data-act="theme" aria-pressed="${dark ? 'true' : 'false'}">${dark ? '淺色' : '深色'}</button>`;
 
-  const moreCurrent = ['fleet', 'engines', 'hours', 'drills', 'electrical', 'tools', 'papers', 'stores', 'dept', 'users'].includes(section);
+  const moreCurrent = ['fleet', 'engines', 'transfers', 'drills', 'electrical', 'tools', 'papers', 'stores', 'dept', 'users'].includes(section);
   const tabs = [
     ['overview', 'Deck', '指揮', '#/'],
     ['machines', 'Machines', '機械', '#/machines'],
-    ['repairs', 'Repairs', '維修', '#/repairs'],
+    ['repairs', 'Ops', '維修機鐘', '#/repairs'],
     ['map', 'Map', '地圖', '#/map'],
   ];
-  tab.innerHTML = `${tabs.map(([id, en, zh, href]) => `<a href="${href}" ${section === id ? 'aria-current="page"' : ''}><small>${esc(en)}</small>${esc(zh)}</a>`).join('')}
+  tab.innerHTML = `${tabs.map(([id, en, zh, href]) => `<a href="${href}" ${(id === 'repairs' ? section === 'repairs' || section === 'hours' : section === id) ? 'aria-current="page"' : ''}><small>${esc(en)}</small>${esc(zh)}</a>`).join('')}
     <button type="button" data-act="open-more" ${moreCurrent ? 'aria-current="page"' : ''}><small>More</small>更多</button>`;
 }
 
@@ -560,6 +575,18 @@ function setupDraft(route) {
       draft.engineId = '';
       draft.location = drill.site || '屯門工場';
       draft.equipType = 'drill';
+      draft.step = 3;
+      return;
+    }
+    const tool = toolByCode(route.query.tool || '');
+    if (tool) {
+      draft.assetKind = 'tool';
+      draft.toolId = tool.id;
+      draft.machineId = '';
+      draft.engineId = '';
+      draft.drillId = '';
+      draft.location = tool.site || '屯門工場';
+      draft.equipType = 'tool';
       draft.step = 3;
       return;
     }
@@ -823,6 +850,8 @@ function onClick(event) {
     else if (kind === 'hours') exportHoursCsv(state);
     else if (kind === 'certs') exportCertsCsv(state);
     else if (kind === 'drills') exportDrillsCsv(state);
+    else if (kind === 'tools') exportSiteToolsCsv(state);
+    else if (kind === 'transfers') exportTransfersCsv(state);
     toast('CSV 報表已下載');
   } else if (act === 'set-accent') {
     setAccent(actor.dataset.accent || '');
@@ -971,6 +1000,17 @@ function onClick(event) {
   else if (act === 'submit-casing-action') submitCasingAction(actor.dataset.id, actor.dataset.mode);
   else if (act === 'open-rod-modal') openRodModal(actor.dataset.id, actor.dataset.mode);
   else if (act === 'submit-rod-action') submitRodAction(actor.dataset.id, actor.dataset.mode);
+  else if (act === 'save-tool') saveTool(actor);
+  else if (act === 'delete-tool') removeTool(actor.dataset.id);
+  else if (act === 'transfer-tool') transferTool(actor.dataset.id);
+  else if (act === 'return-tool') returnTool(actor.dataset.id);
+  else if (act === 'inspect-tool') inspectTool(actor.dataset.id);
+  else if (act === 'renew-tool-cert') renewToolCert(actor.dataset.id);
+  else if (act === 'open-transfer-new') openTransferNew();
+  else if (act === 'submit-transfer-new') submitTransferNew();
+  else if (act === 'open-transfer-step') openTransferStep(actor.dataset.id, actor.dataset.next);
+  else if (act === 'confirm-transfer-step') confirmTransferStep(actor.dataset.id, actor.dataset.next);
+  else if (act === 'inspect-transfer') inspectTransfer(actor.dataset.id);
   else if (act === 'print-page') window.print();
   else if (act === 'reset-data') resetAll();
   else if (act === 'pick-staff') openStaffPicker();
@@ -1011,6 +1051,7 @@ function onChange(event) {
     if (draft) {
       if (target.name === 'engineId') draft.engineId = target.value;
       else if (target.name === 'drillId') draft.drillId = target.value;
+      else if (target.name === 'toolId') draft.toolId = target.value;
       else draft.machineId = target.value;
       draft.repairId = '';
     }
@@ -1023,6 +1064,19 @@ function onChange(event) {
     if (!editingId) data.code = nextDrillCode(data.category);
     formCache = data;
     render();
+    return;
+  }
+  if (target.matches('[data-tool-cat]')) {
+    const data = readForm('tool-form');
+    const editingId = document.querySelector('[data-act="save-tool"]')?.dataset.id || '';
+    if (!editingId) data.code = nextToolCode(data.category);
+    formCache = data;
+    render();
+    return;
+  }
+  if (target.matches('[data-transfer-kind]')) {
+    const dialog = document.getElementById('ask');
+    if (dialog) dialog.innerHTML = renderTransferNewDialog(state, target.value);
     return;
   }
   if (target.matches('[data-casing-return-site]')) {
@@ -1135,7 +1189,11 @@ function onInput(event) {
       route.parts[0] === 'papers' &&
       !route.parts[1] &&
       route.query.all !== '1';
-    if ((onMachineList || onPapersList) && wasEmpty !== isEmpty) {
+    const onToolsList =
+      route.parts[0] === 'tools' &&
+      !route.parts[1] &&
+      route.query.all !== '1';
+    if ((onMachineList || onPapersList || onToolsList) && wasEmpty !== isEmpty) {
       const pos = target.selectionStart ?? listQ.length;
       render();
       const fresh = main.querySelector('[data-search]');
@@ -1465,7 +1523,7 @@ function pullRepair() {
   const form = document.getElementById('repair-form');
   if (!form || !draft) return;
   const data = new FormData(form);
-  for (const key of ['machineId', 'engineId', 'drillId', 'date', 'location', 'start', 'end', 'type', 'fault', 'process']) {
+  for (const key of ['machineId', 'engineId', 'drillId', 'toolId', 'date', 'location', 'start', 'end', 'type', 'fault', 'process']) {
     if (data.has(key)) draft[key] = String(data.get(key) || '');
   }
   if (form.querySelector('[name="staffId"]')) {
@@ -1514,7 +1572,7 @@ function pickRepairKind(kind) {
   pullRepair();
   draft.equipType = kind || '';
   draft.repairId = '';
-  if (kind !== 'machine' && kind !== 'engine' && kind !== 'drill') {
+  if (kind !== 'machine' && kind !== 'engine' && kind !== 'drill' && kind !== 'tool') {
     notice = flag('注意', '這類設備的維修登記即將開放。');
     render();
     return;
@@ -1523,16 +1581,25 @@ function pickRepairKind(kind) {
   if (kind === 'engine') {
     draft.machineId = '';
     draft.drillId = '';
+    draft.toolId = '';
     draft.engineId = state.engines[0]?.id || '';
     draft.location = machineById(engineById(draft.engineId)?.mountedMachineId)?.site || '屯門工場';
   } else if (kind === 'drill') {
     draft.machineId = '';
     draft.engineId = '';
+    draft.toolId = '';
     draft.drillId = state.drills?.[0]?.id || '';
     draft.location = drillById(draft.drillId)?.site || '屯門工場';
+  } else if (kind === 'tool') {
+    draft.machineId = '';
+    draft.engineId = '';
+    draft.drillId = '';
+    draft.toolId = state.siteTools?.[0]?.id || '';
+    draft.location = toolById(draft.toolId)?.site || '屯門工場';
   } else {
     draft.engineId = '';
     draft.drillId = '';
+    draft.toolId = '';
     draft.machineId = state.machines[0]?.id || '';
     draft.location = machineById(draft.machineId)?.site || '';
   }
@@ -1561,6 +1628,10 @@ function repairNext() {
     const drill = drillById(draft.drillId);
     if (drill && !draft.location) draft.location = drill.site;
   }
+  if (draft.step === 2 && !draft.repairId && draft.assetKind === 'tool') {
+    const tool = toolById(draft.toolId);
+    if (tool && !draft.location) draft.location = tool.site;
+  }
   draft.step += 1;
   notice = '';
   render();
@@ -1573,6 +1644,9 @@ function validateAssetChoice() {
   }
   if (draft.assetKind === 'drill') {
     return draft.drillId ? '' : '請選擇鑽具，或接續一項未完成的維修。';
+  }
+  if (draft.assetKind === 'tool') {
+    return draft.toolId ? '' : '請選擇地盤工具，或接續一項未完成的維修。';
   }
   return draft.machineId ? '' : '請選擇機械，或接續一項未完成的維修。';
 }
@@ -1624,13 +1698,14 @@ function submitRepair(finish, button) {
   } else if (repair) {
     repair.sessions.push(session);
   } else {
-    const assetKind = draft.assetKind === 'engine' ? 'engine' : draft.assetKind === 'drill' ? 'drill' : 'machine';
+    const assetKind = ['engine', 'drill', 'tool'].includes(draft.assetKind) ? draft.assetKind : 'machine';
     repair = {
       id: newId('r-'),
       number: nextRepairNumber(),
       assetKind,
       engineId: assetKind === 'engine' ? draft.engineId : '',
       drillId: assetKind === 'drill' ? draft.drillId : '',
+      toolId: assetKind === 'tool' ? draft.toolId : '',
       machineId: assetKind === 'machine' ? draft.machineId : '',
       status: 'open',
       openedOn: draft.date,
@@ -1651,12 +1726,18 @@ function submitRepair(finish, button) {
     } else if (repair.assetKind === 'drill') {
       const drill = drillById(repair.drillId);
       if (drill && drill.status === '翻新維修') drill.status = '在倉待命';
+    } else if (repair.assetKind === 'tool') {
+      const tool = toolById(repair.toolId);
+      if (tool && tool.status === '待檢驗／維修') tool.status = '在倉待命';
     }
   } else {
     repair.status = 'open';
     if (repair.assetKind === 'drill') {
       const drill = drillById(repair.drillId);
       if (drill) drill.status = '翻新維修';
+    } else if (repair.assetKind === 'tool') {
+      const tool = toolById(repair.toolId);
+      if (tool) tool.status = '待檢驗／維修';
     }
   }
   if (repair.assetKind === 'machine') syncMachine(repair.machineId);
@@ -3222,5 +3303,329 @@ function submitRodAction(poolId, mode) {
   commit();
   const dialog = document.getElementById('ask');
   if (dialog?.open) closeDialog(dialog);
+  render();
+}
+
+function saveTool(button) {
+  const data = readForm('tool-form');
+  const id = button.dataset.id || '';
+  const code = String(data.code || '').trim().toUpperCase();
+  const name = String(data.name || '').trim();
+  if (!code || !name) {
+    formCache = data;
+    notice = flag('注意', '請填寫地盤工具編號與名稱。');
+    render();
+    return;
+  }
+  const dup = (state.siteTools || []).find((t) => t.code.toUpperCase() === code && t.id !== id);
+  if (dup) {
+    formCache = data;
+    notice = flag('注意', `編號 ${code} 已經存在。`);
+    render();
+    return;
+  }
+  const record = {
+    id: id || newId('tl-'),
+    code,
+    category: data.category || 'MAN_CAGE',
+    name,
+    company: data.company || '建榮',
+    discipline: data.discipline || 'BP',
+    spec: String(data.spec || '').trim(),
+    swl: String(data.swl || '').trim(),
+    certNo: String(data.certNo || '').trim(),
+    certExpiresOn: String(data.certExpiresOn || '').trim(),
+    site: data.site || '屯門工場',
+    custodianId: data.custodianId || 'p-pang-wh',
+    status: data.status || '在倉待命',
+    note: String(data.note || '').trim(),
+    updatedOn: today(),
+  };
+  if (!Array.isArray(state.siteTools)) state.siteTools = [];
+  if (id) {
+    const idx = state.siteTools.findIndex((t) => t.id === id);
+    if (idx >= 0) state.siteTools[idx] = record;
+  } else {
+    state.siteTools.push(record);
+  }
+  commit();
+  formCache = null;
+  notice = '';
+  toast(id ? `${code} 已更新` : `已登記地盤工具 ${code}`);
+  location.hash = `#/tools/${encodeURIComponent(code)}`;
+}
+
+async function removeTool(id) {
+  const tool = toolById(id);
+  if (!tool) return;
+  if (!(await confirmAsk('刪除地盤工具', `確定刪除 ${tool.code}（${tool.name}）嗎？此動作無法復原。`))) return;
+  state.siteTools = (state.siteTools || []).filter((t) => t.id !== id);
+  state.toolLogs = (state.toolLogs || []).filter((l) => l.toolId !== id);
+  commit();
+  toast(`已刪除 ${tool.code}`);
+  location.hash = '#/tools';
+}
+
+function transferTool(id) {
+  const tool = toolById(id);
+  const form = document.getElementById('tool-transfer-form');
+  if (!tool || !form) return;
+  const data = readForm('tool-transfer-form');
+  const prevSite = tool.site;
+  tool.site = data.site || tool.site;
+  tool.custodianId = data.custodianId || tool.custodianId;
+  tool.status = data.status || (tool.site === '屯門工場' ? '在倉待命' : '地盤使用中');
+  tool.updatedOn = today();
+  if (!Array.isArray(state.toolLogs)) state.toolLogs = [];
+  state.toolLogs.push({
+    id: newId('tll-'),
+    toolId: tool.id,
+    toolCode: tool.code,
+    at: trailStamp(),
+    kind: tool.site === '屯門工場' ? 'return' : 'checkout',
+    fromSite: prevSite,
+    toSite: tool.site,
+    custodianId: tool.custodianId,
+    actorId: currentUserId(),
+    note: String(data.note || '').trim() || `調撥至 ${tool.site}`,
+  });
+  commit();
+  toast(`${tool.code} 已更新至 ${tool.site}`);
+  render();
+}
+
+function returnTool(id) {
+  const tool = toolById(id);
+  if (!tool) return;
+  const prevSite = tool.site;
+  tool.site = '屯門工場';
+  tool.status = '在倉待命';
+  tool.custodianId = 'p-pang-wh';
+  tool.updatedOn = today();
+  if (!Array.isArray(state.toolLogs)) state.toolLogs = [];
+  state.toolLogs.push({
+    id: newId('tll-'),
+    toolId: tool.id,
+    toolCode: tool.code,
+    at: trailStamp(),
+    kind: 'return',
+    fromSite: prevSite,
+    toSite: '屯門工場',
+    custodianId: tool.custodianId,
+    actorId: currentUserId(),
+    note: `由 ${prevSite} 歸還入屯門工場待命`,
+  });
+  commit();
+  toast(`${tool.code} 已歸還屯門工場`);
+  render();
+}
+
+function inspectTool(id) {
+  const tool = toolById(id);
+  const form = document.getElementById('tool-inspect-form');
+  if (!tool || !form) return;
+  const data = readForm('tool-inspect-form');
+  const fail = data.result === 'fail';
+  if (fail) tool.status = '待檢驗／維修';
+  tool.updatedOn = today();
+  if (!Array.isArray(state.toolLogs)) state.toolLogs = [];
+  state.toolLogs.push({
+    id: newId('tll-'),
+    toolId: tool.id,
+    toolCode: tool.code,
+    at: trailStamp(),
+    kind: 'inspect',
+    fromSite: tool.site,
+    toSite: tool.site,
+    custodianId: tool.custodianId,
+    actorId: currentUserId(),
+    note: String(data.note || '').trim() || (fail ? '現場巡檢發現異常，轉入待檢驗／維修' : '現場安全巡檢合格'),
+  });
+  commit();
+  toast(fail ? `${tool.code} 已標記異常並轉入待檢修` : `${tool.code} 巡檢合格已存檔`);
+  render();
+}
+
+function renewToolCert(id) {
+  const tool = toolById(id);
+  if (!tool) return;
+  const baseDate = tool.certExpiresOn && tool.certExpiresOn > today() ? tool.certExpiresOn : today();
+  const dt = new Date(`${baseDate}T00:00:00Z`);
+  if (!Number.isFinite(dt.getTime())) return;
+  dt.setUTCMonth(dt.getUTCMonth() + 6);
+  const nextExpiry = dt.toISOString().slice(0, 10);
+  tool.certExpiresOn = nextExpiry;
+  if (tool.status === '待檢驗／維修') tool.status = tool.site === '屯門工場' ? '在倉待命' : '地盤使用中';
+  tool.updatedOn = today();
+  if (!Array.isArray(state.toolLogs)) state.toolLogs = [];
+  state.toolLogs.push({
+    id: newId('tll-'),
+    toolId: tool.id,
+    toolCode: tool.code,
+    at: trailStamp(),
+    kind: 'renew',
+    fromSite: tool.site,
+    toSite: tool.site,
+    custodianId: tool.custodianId,
+    actorId: currentUserId(),
+    note: `完成半年表格六／七複檢，有效期展延至 ${nextExpiry}`,
+  });
+  commit();
+  toast(`${tool.code} 已完成半年複檢（到期日 ${nextExpiry}）`);
+  render();
+}
+
+function openTransferNew(kind = 'machine') {
+  const dialog = document.getElementById('ask');
+  dialog.innerHTML = renderTransferNewDialog(state, kind);
+  if (!dialog.open) dialog.showModal();
+}
+
+function submitTransferNew() {
+  const data = readForm('transfer-new-form');
+  const kind = ['machine', 'drill', 'tool'].includes(data.assetKind) ? data.assetKind : 'machine';
+  const asset = kind === 'drill' ? drillById(data.assetId) : kind === 'tool' ? toolById(data.assetId) : machineById(data.assetId);
+  const toSite = String(data.toSite || '').trim();
+  const reason = String(data.reason || '').trim();
+  if (!asset || !toSite || !reason) {
+    toast('請選擇設備、目標地盤並填寫調動原因');
+    return;
+  }
+  if (asset.site === toSite) {
+    toast(`${asset.code} 目前已在 ${toSite}，請選擇其他目標地盤`);
+    return;
+  }
+  const now = trailStamp();
+  const numCode = nextTransferNumber();
+  const assetName = kind === 'machine' ? `${asset.manufacturer} ${asset.model}`.trim() : asset.name;
+  if (!Array.isArray(state.transfers)) state.transfers = [];
+  state.transfers.unshift({
+    id: newId('tr-'),
+    number: numCode,
+    assetKind: kind,
+    assetId: asset.id,
+    assetCode: asset.code,
+    assetName,
+    fromSite: asset.site || '屯門工場',
+    toSite,
+    requestedDate: data.requestedDate || today(),
+    requesterId: currentUserId(),
+    approverId: '',
+    status: 'pending',
+    reason,
+    transportNote: '',
+    createdAt: now,
+    timeline: [
+      { at: now, status: 'pending', actorId: currentUserId(), note: `提交申請：${reason}` },
+    ],
+  });
+  commit();
+  const dialog = document.getElementById('ask');
+  if (dialog?.open) closeDialog(dialog);
+  toast(`已提交調動申請 ${numCode}（待管理層審批）`);
+  render();
+}
+
+function openTransferStep(id, nextStatus) {
+  const tr = transferById(id);
+  if (!tr) return;
+  const dialog = document.getElementById('ask');
+  dialog.innerHTML = renderTransferStepDialog(tr, nextStatus);
+  if (!dialog.open) dialog.showModal();
+}
+
+function inspectTransfer(id) {
+  const tr = transferById(id);
+  if (!tr) return;
+  const dialog = document.getElementById('ask');
+  dialog.innerHTML = renderTransferDetailDialog(tr);
+  if (!dialog.open) dialog.showModal();
+}
+
+function confirmTransferStep(id, nextStatus) {
+  const tr = transferById(id);
+  if (!tr) return;
+  const data = readForm('transfer-step-form');
+  const note = String(data.note || '').trim();
+  const now = trailStamp();
+  const actorId = currentUserId();
+
+  tr.status = nextStatus;
+  if (nextStatus === 'approved' || nextStatus === 'rejected') tr.approverId = actorId;
+  if (note) tr.transportNote = note;
+  if (!Array.isArray(tr.timeline)) tr.timeline = [];
+
+  const defaultNotes = {
+    approved: '管理層批核通過，准予安排出車',
+    rejected: '申請已駁回',
+    in_transit: '工場／運輸組已裝車出發運送',
+    completed: `已送達 ${tr.toSite} 簽收完成，設備位置已同步`,
+  };
+  tr.timeline.push({ at: now, status: nextStatus, actorId, note: note || defaultNotes[nextStatus] || '' });
+
+  // Sync actual asset status & location on transit / completion!
+  if (tr.assetKind === 'machine') {
+    const m = machineById(tr.assetId);
+    if (m) {
+      if (nextStatus === 'in_transit' && m.status !== '維修中') m.status = '調遷';
+      if (nextStatus === 'completed') {
+        m.site = tr.toSite;
+        const preset = SITE_PRESETS.find((s) => s.name === tr.toSite);
+        if (preset) {
+          m.lat = preset.lat;
+          m.lng = preset.lng;
+        }
+        if (m.status === '調遷') m.status = '運作中';
+      }
+    }
+  } else if (tr.assetKind === 'drill' && nextStatus === 'completed') {
+    const d = drillById(tr.assetId);
+    if (d) {
+      const prevSite = d.site;
+      d.site = tr.toSite;
+      d.status = tr.toSite === '屯門工場' ? '在倉待命' : '運作中';
+      d.updatedOn = today();
+      if (!Array.isArray(state.drillLogs)) state.drillLogs = [];
+      state.drillLogs.push({
+        id: newId('dl-'),
+        drillId: d.id,
+        drillCode: d.code,
+        at: now,
+        kind: 'transfer',
+        fromSite: prevSite,
+        toSite: tr.toSite,
+        deltaMeters: 0,
+        totalMeters: d.wearMeters || 0,
+        actorId,
+        note: `調動單 ${tr.number} 簽收完成`,
+      });
+    }
+  } else if (tr.assetKind === 'tool' && nextStatus === 'completed') {
+    const t = toolById(tr.assetId);
+    if (t) {
+      const prevSite = t.site;
+      t.site = tr.toSite;
+      t.status = tr.toSite === '屯門工場' ? '在倉待命' : '地盤使用中';
+      t.updatedOn = today();
+      if (!Array.isArray(state.toolLogs)) state.toolLogs = [];
+      state.toolLogs.push({
+        id: newId('tll-'),
+        toolId: t.id,
+        toolCode: t.code,
+        at: now,
+        kind: tr.toSite === '屯門工場' ? 'return' : 'checkout',
+        fromSite: prevSite,
+        toSite: tr.toSite,
+        custodianId: t.custodianId,
+        actorId,
+        note: `調動單 ${tr.number} 簽收完成`,
+      });
+    }
+  }
+
+  commit();
+  const dialog = document.getElementById('ask');
+  if (dialog?.open) closeDialog(dialog);
+  toast(`${tr.number} 狀態已更新：${defaultNotes[nextStatus] || nextStatus}`);
   render();
 }
